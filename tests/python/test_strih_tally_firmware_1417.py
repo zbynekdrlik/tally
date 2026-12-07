@@ -9,7 +9,9 @@ INO = REPO / "tally/esp/WsTally/WsTally.ino"
 
 def test_firmware_is_in_the_repo():
     s = INO.read_text()
-    assert '#define HOST "atemrpi.local"' in s
+    # issue 1578: ONE firmware for both venues: tally.lan is the strih of the venue on both routers
+    # (SNV -> strih-snv, PP -> strih-pp); mDNS atemrpi.local is not resolved by every build
+    assert '#define HOST "tally.lan"' in s
     assert "#define PORT 9240" in s
     assert 'String message = "JOIN " + hostname;' in s
 
@@ -30,14 +32,47 @@ def test_secrets_h_is_ignored_and_the_example_is_not():
     assert '#define WIFI_SSID "' in t and '#define WIFI_PASS "' in t
 
 
-PP_INO = REPO / "tally/esp/TallyPP/TallyPP.ino"
+def _code(s):
+    """The sketch without // comments, so a commented-out line never counts."""
+    return "\n".join(line.split("//", 1)[0] for line in s.splitlines())
 
 
-def test_pp_build_is_in_the_repo_without_wifi_credentials():
-    # the owner's PP light build (30.10.2026): dials tally.lan, reads TALLY-PVW / TALLY-PGM;
-    # the WiFi values are left empty in git, never the venue's real ones
-    s = PP_INO.read_text()
-    assert '#define HOST "tally.lan"' in s
-    assert "#define PORT 9240" in s
-    assert re.search(r'^#define SSID ""$', s, re.M) and re.search(r'^#define PASS ""$', s, re.M)
+def test_one_firmware_for_both_venues_1578():
+    # issue 1578: the PP copy dialled tally.lan, the SNV copy atemrpi.local; the lights at the
+    # 2.12. / 5.12. events ran yet other builds. One sketch, one host, one parser.
+    assert not (REPO / "tally/esp/TallyPP").exists()
+
+
+def test_the_firmware_logs_on_the_usb_serial_port_1578():
+    # Serial1 is GPIO2 (TX only), so nothing reached the USB port of a light on dev1
+    s = _code(INO.read_text())
+    assert re.search(r"#define USE_SERIAL Serial\b", s) and "Serial1" not in s
+
+
+def test_the_firmware_keeps_the_wifi_radio_awake_1578():
+    s = _code(INO.read_text())
+    assert "WiFi.setSleepMode(WIFI_NONE_SLEEP)" in s
+    assert "WiFi.setAutoReconnect(true)" in s
+    assert "WiFi.persistent(false)" in s
+
+
+def test_the_loop_prints_nothing_per_iteration_1578():
+    # a print on every loop() pass blocks on the UART and starves the WebSocket
+    s = _code(INO.read_text())
+    loop = s[s.index("void loop()"):]
+    assert "SIGNALING" not in loop and 'println("SIGNAL")' not in s
+
+
+def test_the_firmware_reads_the_plain_frames_and_ignores_the_2me_twins_1578():
+    # strih-tally sends `TALLY-PGM n` then its twin `TALLY-PGM2 n`; reading both would shift
+    # the stored program into trs twice. The plain form is the one this firmware reads.
+    s = _code(INO.read_text())
     assert 'cmd.equals("TALLY-PGM") || cmd.equals("TALLY-PVW")' in s
+    assert "TALLY-PGM2" not in s and "TALLY-PGM1" not in s
+
+
+def test_the_firmware_logs_its_link_state_1578():
+    # the reason of a drop must be readable from the light itself: WiFi RSSI + WS state
+    s = _code(INO.read_text())
+    assert "WiFi.RSSI()" in s
+    assert "[WSc] Disconnected" in s and "[WSc] Connected" in s
