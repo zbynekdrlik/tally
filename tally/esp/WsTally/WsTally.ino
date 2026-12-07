@@ -25,11 +25,13 @@
 
 #include "secrets.h"
 
-#define HOST "atemrpi.local" //brdige
-//#define HOST "gavo-macbook-m1.local" //brdige
+// issue 1578: ONE firmware for both venues. tally.lan is the venue's strih on both routers
+// (SNV -> strih-snv, PP -> strih-pp), unicast DNS, no mDNS needed.
+#define HOST "tally.lan"
 #define PORT 9240 // Enter server port
 
-#define USE_SERIAL Serial1
+// issue 1578: the USB port (UART0), so a light on dev1 USB shows its own log
+#define USE_SERIAL Serial
 
 #define SW_1 16
 #define SW_2 14
@@ -86,7 +88,6 @@ void doSignal(uint32_t color, int start_led = 0, int end_led = NUMPIXELS, float 
   if( color == signal_color ){
     return;
   }
-  USE_SERIAL.println("SIGNAL");
   //fill strip with same color from start to end, others pins stay untouched
   pixels.fill(black, 0, NUMPIXELS); //reset tp full black
   pixels.fill(color, start_led, end_led);
@@ -114,11 +115,11 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
       USE_SERIAL.printf("[WSc] Error!!!\n");
       break;
 		case WStype_DISCONNECTED:
-			USE_SERIAL.printf("[WSc] Disconnected!\n");
+			USE_SERIAL.printf("[WSc] Disconnected! t=%lus rssi=%d\n", millis() / 1000, WiFi.RSSI());
       io_status = false;
 			break;
 		case WStype_CONNECTED: {
-			USE_SERIAL.printf("[WSc] Connected to url: %s\n", payload);
+			USE_SERIAL.printf("[WSc] Connected to url: %s t=%lus rssi=%d\n", payload, millis() / 1000, WiFi.RSSI());
       io_status = true;
       doSignal(white,0,1);
 			// send message to server when Connected
@@ -141,7 +142,7 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
       break;
     case WStype_PONG:
       // answer to a ping we send
-      //USE_SERIAL.printf("[WSc] get pong\n");
+      USE_SERIAL.printf("[WSc] get pong t=%lus\n", millis() / 1000);
       break;
     default:
       USE_SERIAL.printf("[WSc] Default event\n");
@@ -237,7 +238,7 @@ void setup() {
 
   doSignal(white,0,1); //power on
 
-	USE_SERIAL.setDebugOutput(true);
+	USE_SERIAL.setDebugOutput(false);
 
 	USE_SERIAL.println();
 	USE_SERIAL.println();
@@ -281,7 +282,10 @@ void setup() {
     USE_SERIAL.print( "TALLY ID: " ); USE_SERIAL.println( tally_id );
     //strcpy(watch_id, id.c_str());
 
+    WiFi.persistent(false); // issue 1578: never write the credentials to flash on every boot
     WiFi.mode(WIFI_STA); //SET STATION MODE // wifi simple client to avoid switching between modes
+    WiFi.setSleepMode(WIFI_NONE_SLEEP); // issue 1578: modem sleep drops frames + pongs on a busy AP
+    WiFi.setAutoReconnect(true);
   
     //Get Default Hostname
     USE_SERIAL.printf("Default hostname: %s\n", WiFi.hostname().c_str());
@@ -325,9 +329,19 @@ void setup() {
 
 }
 
+unsigned long lastLinkLog = 0;
+
 void loop() {
 
   unsigned long currentMillis = millis();
+
+  // issue 1578: one link line every 10 s (WiFi state, RSSI, WebSocket state)
+  if ((unsigned long)(currentMillis - lastLinkLog) >= 10000) {
+    lastLinkLog = currentMillis;
+    USE_SERIAL.printf("[link] t=%lus wifi=%d rssi=%d ch=%d ws=%d id=%d pgm=%d pvw=%d\n",
+                      currentMillis / 1000, WiFi.status(), WiFi.RSSI(), WiFi.channel(),
+                      io_status ? 1 : 0, tally_id, pgm, pvw);
+  }
 
 	if(WiFi.status() == WL_CONNECTED) {
     webSocket.loop();
@@ -379,7 +393,6 @@ void loop() {
       }
        // How much time has passed, accounting for rollover with subtraction!
        if ((unsigned long)(currentMillis - previousMillis) >= interval) {
-        USE_SERIAL.println("SIGNALING...");
           if( tally_color == gray ){
             doSignal(tally_color,0,1); //o
           }else if( tally_color == green ){
