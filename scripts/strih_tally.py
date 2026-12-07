@@ -32,14 +32,19 @@ verify-strih item 42 (scripts/lib/strih-tally.sh).
   * `GET /state` on the same port (the websockets process_request hook: a plain HTTP request is
     answered, a WS upgrade proceeds) -> JSON {pgm, pvw, program_scene, preview_scene, studio_mode,
     obs_connected, camera_inputs, tallies}.
+  * `GET /api/status` (issue 1579): the rig-service contract for dcontroller -- health, problems and one
+    `tally` link per connected lamp (to = cam<n>, detail = program/preview/off; warn after 3 connects
+    in 10 min).
 
 One log line per state change, tally JOIN/leave, OBS connect/disconnect, transition and gray fallback.
 """
 import argparse
 import asyncio
 import collections
+import hashlib
 import json
 import logging
+import os
 import signal
 import time
 
@@ -152,6 +157,12 @@ def _items(resp):
              "enabled": bool(it.get("sceneItemEnabled", True))} for it in resp.get("sceneItems", [])]
 
 
+def _version():
+    """The deployed build: the first 12 hex of this file's sha256 (installed flat, no package version)."""
+    with open(__file__, "rb") as fh:
+        return "sha256:" + hashlib.sha256(fh.read()).hexdigest()[:12]
+
+
 def clean_name(raw):
     """A JOIN hostname as logged and shown: printable characters only, at most JOIN_NAME_MAX."""
     return "".join(ch for ch in raw if ch.isprintable()).strip()[:JOIN_NAME_MAX]
@@ -165,6 +176,8 @@ class Tally:
         self.retry_s = retry_s
         self.clients = set()
         self.joined = {}
+        self.join_times = {}   # JOIN name -> monotonic connect times (issue 1579 flap warn)
+        self.run_id = f"{os.getpid()}-{int(time.time())}"
         self._locks = {}
         self._ignored = set()
         self.program = None
@@ -249,6 +262,9 @@ class Tally:
                 if command == "JOIN":
                     name = clean_name(text[5:])
                     self.joined[conn] = name
+                    now = time.monotonic()
+                    self.join_times[name] = [t for t in self.join_times.get(name, ())
+                                             if now - t <= decision.FLAP_WINDOW_S] + [now]
                     text = f"JOIN {name}"
                     LOG.info("JOIN %s %s", name, peer)
                 await self.send_all([text], exclude=conn)
@@ -271,10 +287,23 @@ class Tally:
             "tallies": sorted(f"{self._peer(c)} {n}" for c, n in self.joined.items()),
         }
 
+    def status_json(self):
+        """The rig-service `/api/status` (issue 1579, airuleset rules/av-rig-services.md)."""
+        pgm, pvw = self.state or (0, 0)
+        lamps = [{"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, [])}
+                 for c, n in self.joined.items()]
+        return decision.status_json("strih-tally", _version(), self.run_id, self.obs_connected, pgm, pvw,
+                                    self.program, self.preview, lamps, time.monotonic())
+
     def process_request(self, conn, request):
-        if request.path.split("?", 1)[0] != "/state":
+        path = request.path.split("?", 1)[0]
+        if path == "/state":
+            body = self.state_json()
+        elif path == "/api/status":
+            body = self.status_json()
+        else:
             return None
-        resp = conn.respond(200, json.dumps(self.state_json()) + "\n")
+        resp = conn.respond(200, json.dumps(body) + "\n")
         del resp.headers["Content-Type"]
         resp.headers["Content-Type"] = "application/json"
         return resp

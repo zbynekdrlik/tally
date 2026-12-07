@@ -408,3 +408,21 @@ def test_every_frame_goes_out_in_both_forms():
             assert got[-4:] == ["TALLY-PVW 5", "TALLY-PVW2 5", "TALLY-PGM 3", "TALLY-PGM2 3"], got
         await t.stop(); srv.close(); obs.close()
     run(go())
+
+
+def test_api_status_carries_one_tally_link_per_lamp_1579():
+    # issue 1579 (dcontroller#202): the rig-service contract, served beside /state on :9240
+    async def go():
+        fake = FakeObs()
+        obs, t, srv, port = await start(fake)
+        async with connect(f"ws://127.0.0.1:{port}/") as tally:
+            await tally.send("JOIN ESP-61B812-3")
+            await recv_until(tally, "TALLY-PGM 3")
+            await asyncio.sleep(0.1)
+            body = await asyncio.to_thread(lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2).read())
+            st = json.loads(body)
+            assert st["app"] == "strih-tally" and st["health"] == "ok" and st["version"].startswith("sha256:")
+            assert st["links"] == [{"id": "ESP-61B812-3", "to": "cam3", "kind": "tally", "direction": "down",
+                                    "health": "ok", "problems": [], "detail": "program · Cam 3", "ip": "127.0.0.1"}]
+        await t.stop(); srv.close(); obs.close()
+    run(go())
