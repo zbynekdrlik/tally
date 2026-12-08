@@ -72,3 +72,38 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
   neither source is live).
 - Proven on the two dev1 USB lights (8.12.2026): `[src] usb` on the first frame, WebSocket frames
   ignored, `[src] wifi` 5 s after the last line, `[src] usb` again on the next frame.
+
+## Firmware v3: id, versions and updates (issue 1578, owner 8.12.2026)
+
+- **No secret in the binary.** The WiFi and the OTA password live in EEPROM, set over USB only:
+  `SET-WIFI <ssid>\t<password>`, `SET-OTA <password>` (an unchanged value costs no EEPROM write).
+  The CI artifact `tally-firmware` (`build-firmware.sh`: `tally-firmware.bin`, `FIRMWARE_VERSION`,
+  `flasher/` = esptool.py + pyserial + espota.py) is the ONE binary of every light.
+- **USB-only lines:** `VERSION?` -> `VERSION <v> wifi=set|none id=<n> src=usb|dip ota=set|none`;
+  `SET-ID <n>` (the cambox's camera number, RAM only, a change blinks the new id); `UPDATING` (violet
+  "updating, do not unplug" until the flash resets the chip, back to normal after 2 min).
+- **JOIN** carries the fields: `JOIN <host> id=<n> src=usb|dip fw=<v>`; a v1/v2 light sends only the host.
+- **Who updates which light (TEST and EVENT alike, owner 8.12.2026):**
+  - a light on a cambox USB: `cambox-tally` on that cambox flashes it over USB with esptool when its
+    `VERSION` is older than the installed artifact, or when it does not answer `VERSION?` within 8 s
+    (a v1/v2 or broken light: a recovery flash at once). The line `UPDATING` goes out right before
+    esptool;
+  - a WiFi light (`src=dip`) on firmware >= 3: `strih-tally` pushes the artifact with espota (ArduinoOTA,
+    UDP 8266, the light connects back to the strih on TCP 9241); the light shows violet blinking with
+    the progress;
+  - a WiFi light on v1/v2 has no OTA: plug it into any cambox USB once (1 min).
+- **Never started while the light shows program or preview** (red / green): the update waits until
+  the camera is gray, with no hold time. One attempt per light per hour: a failed flash or push is
+  never retried in a tight loop.
+- **Power cut during an OTA update:** ArduinoOTA writes the new image into the FREE half of the flash
+  and checks its MD5 before it marks it; a cut while uploading leaves the old firmware running. Only
+  the few seconds in which the bootloader (eboot) copies the checked image over the old one are
+  risky. Recovery from any half-written light: plug it into any cambox USB for 1 minute (the cambox
+  sees no `VERSION` answer and flashes it at once), or flash it from dev1 as above.
+- Deploy: `setup-device.sh [tally-usb]` / `scripts/cambox-tally-deploy.sh --apply --box camN` (one live
+  cambox) and setup-strih step 16f install the artifact under `/usr/local/lib/camera-box/tally` and the
+  root-0600 `/etc/camera-box/tally-wifi.conf` (SSID= / PASSWORD= / OTA=, from the env
+  `CAMBOX_TALLY_WIFI_*` set through `airuleset.py secret exec`). Proven on the dev1 bench 8.12.2026:
+  v2 -> v3 over USB through `cambox_tally.py --device`, `SET-ID` in `VERSION`, and v3 -> v4 -> v3 over
+  WiFi through `strih_tally.Tally.ota_round` (wait on program, push on gray, `Result: OK`, WiFi + OTA
+  password kept across the update).
