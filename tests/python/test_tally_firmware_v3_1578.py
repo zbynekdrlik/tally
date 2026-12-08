@@ -71,6 +71,7 @@ def test_ota_runs_only_with_a_stored_password():
     assert "OTA_MAGIC" in load
     set_ota = _fn(s, "void setOta(")
     assert "pl == 0 || pl > EE_OTA_MAX" in set_ota and "EEPROM.commit()" in set_ota
+    assert set_ota.index("strcmp(arg, ota_pass) == 0") < set_ota.index("EEPROM.write")  # no wear when unchanged
     loop = _fn(s, "void loop(")
     assert "startOta();" in loop and "if (ota_started) ArduinoOTA.handle();" in loop
 

@@ -9,15 +9,26 @@ plus `PING` every second while the relay is connected. Relay down = no PING = th
 back to its own WiFi after 5 s. The relay and its protocol are unchanged.
 
 Stdlib only (the cambox has python3, no websockets / pyserial). One log line per state change.
+
+v3 (issue 1578): on every (re)appearance the light is asked `VERSION?`. An older firmware than the
+installed artifact (/usr/local/lib/camera-box/tally, FIRMWARE_VERSION) is flashed with the
+artifact's own esptool.py (`write_flash 0x0` at 230400) the moment the camera is gray (never while
+it shows program or preview; TEST and EVENT alike); a light that never answers is flashed at once
+(recovery); one failed flash per device per hour. `wifi=none` gets SET-WIFI, `ota=none` SET-OTA,
+both from the systemd credential `tally-wifi` (never logged); SET-ID <camera number> after every
+VERSION line and every 10 s.
 """
 import argparse
 import base64
 import glob
 import logging
 import os
+import re
 import select
 import socket
 import struct
+import subprocess
+import sys
 import termios
 import time
 
@@ -28,6 +39,7 @@ LINE_MAX = 64  # the firmware drops a longer line
 PING_EVERY_S = 1.0
 RETRY_S = 2.0
 FRAME_MAX = 4096
+CONNECT_TIMEOUT_S = 1.0  # the relay is on the venue LAN; a dead one must not stall the light's loop
 
 
 def light_line(text):
@@ -121,7 +133,7 @@ class Relay:
         self.buf = b""
 
     def connect(self):
-        s = socket.create_connection((self.host, self.port), timeout=5)
+        s = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT_S)
         key = base64.b64encode(os.urandom(16)).decode()
         s.sendall(("GET / HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                    "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
@@ -172,13 +184,234 @@ class Relay:
         return out
 
 
+VERSION_RE = re.compile(r"^VERSION (\d+) wifi=(set|none) id=(\d+)(?: src=(usb|dip))?(?: ota=(set|none))?\s*$")
+CAM_RE = re.compile(r"^cam(\d+)$", re.I)
+VERSION_ASK_EVERY_S = 2.0
+VERSION_WAIT_S = 8.0       # no VERSION answer by then = a broken / v1 light: recovery flash
+SET_ID_EVERY_S = 10.0
+SET_SECRET_EVERY_S = 60.0  # a SET-WIFI / SET-OTA the light did not take is re-sent at most once a minute
+FLASH_FAIL_HOLD_S = 3600.0  # one failed flash per device per hour, never a tight retry loop
+FLASH_TIMEOUT_S = 180.0
+FLASH_BAUD = "230400"
+
+
+def parse_version(line):
+    """The light's `VERSION <n> wifi=.. id=.. [src=..] [ota=..]` answer as a dict, else None."""
+    m = VERSION_RE.match(line.strip())
+    if not m:
+        return None
+    return {"fw": int(m.group(1)), "wifi": m.group(2), "id": int(m.group(3)),
+            "src": m.group(4) or "dip", "ota": m.group(5) or "none"}
+
+
+def camera_id(hostname):
+    """The camera number of a cambox hostname (cam3 -> 3), else None."""
+    m = CAM_RE.match(hostname.strip())
+    return int(m.group(1)) if m else None
+
+
+def read_conf(path):
+    """SSID / PASSWORD / OTA from the tally-wifi credential (key=value lines); {} when unreadable."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f.read().splitlines():
+                k, sep, v = line.partition("=")
+                if sep and k in ("SSID", "PASSWORD", "OTA") and v:
+                    out[k] = v
+    except OSError:
+        return {}
+    return out
+
+
+def read_target(fwdir):
+    """(FIRMWARE_VERSION, bin path) of the installed firmware, or (None, None) when it is not there."""
+    try:
+        with open(os.path.join(fwdir, "FIRMWARE_VERSION"), encoding="ascii") as f:
+            ver = int(f.read().strip())
+    except (OSError, ValueError):
+        return None, None
+    binp = os.path.join(fwdir, "tally-firmware.bin")
+    flasher = os.path.join(fwdir, "flasher", "esptool.py")
+    if not (os.path.isfile(binp) and os.path.getsize(binp) > 0 and os.path.isfile(flasher)):
+        return None, None
+    return ver, binp
+
+
+class Keeper:
+    """Pure: what the service sends to / does with the light on its USB, given what it saw.
+
+    Rules (issue 1578, owner 8.12.2026, power is cut at events): a flash never STARTS while this
+    camera is on air (the relay's program or preview = this camera's id); it starts the moment the
+    light is gray. Updates run in TEST and EVENT alike. A light that never answers VERSION? (a
+    half-flashed or v1 light) is flashed at once (recovery); one failed flash per device per hour.
+    """
+
+    def __init__(self, cam_id, target, conf):
+        self.cam_id, self.target, self.conf = cam_id, target, conf
+        self.pgm = self.pvw = 0
+        self.fail_at = {}        # device -> monotonic time of its last failed flash
+        self.flash_pending_check = None  # the version a just-finished flash must show (kept over a reopen)
+        self.reset(0.0)
+
+    def reset(self, now):
+        """A (re)opened light: nothing known about it yet."""
+        self.info = None
+        self.opened_at = now
+        self.asked_at = None
+        self.first_ask = None  # the recovery wait counts from the first VERSION? actually sent
+        self.id_at = None
+        self.wifi_at = self.ota_at = None
+
+    def on_air(self):
+        return self.cam_id is not None and self.cam_id in (self.pgm, self.pvw)
+
+    def on_relay(self, text):
+        cmd, _, arg = text.strip().partition(" ")
+        if cmd in ("TALLY-PGM", "TALLY-PVW"):
+            try:
+                n = int(arg)
+            except ValueError:
+                return
+            if cmd == "TALLY-PGM":
+                self.pgm = n
+            else:
+                self.pvw = n
+
+    def relay_lost(self):
+        """No relay = the light shows no tally from it either: gray as far as updates go."""
+        self.pgm = self.pvw = 0
+
+    def on_version(self, info):
+        """A VERSION line (an answer, or a light that just rebooted / changed its id). Returns
+        "flash-failed" when a just-flashed light still runs another version."""
+        self.info = info
+        verdict = None
+        if self.flash_pending_check is not None:
+            if info["fw"] != self.flash_pending_check:
+                verdict = "flash-failed"
+            self.flash_pending_check = None
+        self.id_at = None  # a rebooted light lost its RAM id: send it at once
+        return verdict
+
+    def flash_reason(self, now, dev):
+        """Why the light needs a flash now (str), or None."""
+        if self.target is None:
+            return None
+        if self.info is None:
+            if self.first_ask is not None and now - self.first_ask >= VERSION_WAIT_S:
+                if self.flash_pending_check is not None:  # flashed, and now silent: that flash failed
+                    self.fail_at[dev] = now
+                    self.flash_pending_check = None
+                return "recovery: no VERSION answer in %.0f s (a broken or v1 light)" % VERSION_WAIT_S
+            return None
+        if self.info["fw"] < self.target:
+            return "update v%d -> v%d" % (self.info["fw"], self.target)
+        return None
+
+    def flash_blocked(self, dev, now):
+        """Why a needed flash must wait (str), or None."""
+        if self.on_air():
+            return "camera %d is on air (pgm=%d pvw=%d): the flash waits for gray" % (self.cam_id, self.pgm, self.pvw)
+        last = self.fail_at.get(dev)
+        if last is not None and now - last < FLASH_FAIL_HOLD_S:
+            return "the last flash of %s failed %.0f min ago: next try after an hour" % (dev, (now - last) / 60)
+        return None
+
+    def flash_done(self, dev, ok, now):
+        self.reset(now)
+        if ok:
+            self.flash_pending_check = self.target
+        else:
+            self.fail_at[dev] = now
+
+    def flash_failed_after(self, dev, now):
+        """The reflashed light came back on the wrong version."""
+        self.fail_at[dev] = now
+
+    def lines(self, now):
+        """The serial lines to send now (bytes), in order."""
+        out = []
+        if self.info is None:
+            if self.asked_at is None or now - self.asked_at >= VERSION_ASK_EVERY_S:
+                out.append(b"VERSION?\n")
+                self.asked_at = now
+                if self.first_ask is None:
+                    self.first_ask = now
+            return out
+        if self.info["wifi"] == "none" and self.conf.get("SSID"):
+            if self.wifi_at is None or now - self.wifi_at >= SET_SECRET_EVERY_S:
+                out.append(("SET-WIFI %s\t%s\n" % (self.conf["SSID"], self.conf.get("PASSWORD", ""))).encode())
+                self.wifi_at = now
+        # SET-OTA once per session even when the light reports one (it cannot say WHICH: a light
+        # from another box or the bench takes the venue's; an unchanged one costs no EEPROM write),
+        # then again only while it still reads ota=none
+        if self.info["fw"] >= 3 and self.conf.get("OTA"):
+            if self.ota_at is None or (self.info["ota"] == "none" and now - self.ota_at >= SET_SECRET_EVERY_S):
+                out.append(("SET-OTA %s\n" % self.conf["OTA"]).encode())
+                self.ota_at = now
+        if self.cam_id is not None and self.info["fw"] >= 3:
+            if self.id_at is None or now - self.id_at >= SET_ID_EVERY_S:
+                out.append(b"SET-ID %d\n" % self.cam_id)
+                self.id_at = now
+        return out
+
+
+class SerialLines:
+    """Complete text lines from the light's non-blocking tty."""
+
+    def __init__(self, fd):
+        self.fd, self.buf = fd, b""
+
+    def read(self):
+        try:
+            data = os.read(self.fd, 4096)
+        except BlockingIOError:
+            return []
+        if data == b"":
+            raise OSError("the light's tty closed")
+        self.buf += data
+        *lines, self.buf = self.buf.split(b"\n")
+        self.buf = self.buf[-512:]
+        return [l.decode("ascii", "replace").strip("\r") for l in lines]
+
+
+def light_log_line(line):
+    """What of the light's own output goes to the journal: its answers and refusals, never a WiFi
+    name (WIFI-SET echoes it) and never the firmware's per-second chatter."""
+    if line.startswith("WIFI-SET ok"):
+        return "WIFI-SET ok"
+    for word in ("VERSION ", "ID-SET", "OTA-SET", "WIFI-SET", "refused", "[usb] UPDATING"):
+        if line.startswith(word) or word == "refused" and word in line:
+            return line
+    return None
+
+
+def flash(fwdir, binp, dev):
+    """esptool write_flash of the whole image at 0x0; (ok, last output lines)."""
+    cmd = [sys.executable, os.path.join(fwdir, "flasher", "esptool.py"), "--chip", "esp8266",
+           "--port", dev, "--baud", FLASH_BAUD, "--before", "default_reset", "--after", "hard_reset",
+           "write_flash", "0x0", binp]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=FLASH_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return False, "esptool timed out after %.0f s" % FLASH_TIMEOUT_S
+    tail = " | ".join((r.stdout + r.stderr).strip().splitlines()[-3:])
+    return r.returncode == 0, "rc=%d %s" % (r.returncode, tail)
+
+
 def run(args):
     relay = Relay(args.host, args.port, args.name)
-    fd = None
-    dev = None
-    last_ping = 0.0
+    conf = read_conf(args.conf) if args.conf else {}
+    keeper = Keeper(args.id, None, conf)
+    fd = reader = dev = None
+    last_ping = relay_retry = 0.0
     missing_logged = False
+    held = None
+    LOG.info("camera id %s, credentials %s, firmware %s", args.id if args.id is not None else "none (no SET-ID)",
+             ",".join(sorted(conf)) or "none", args.firmware_dir)
     while True:
+        now = time.monotonic()
         if fd is None:
             dev = args.device or find_light(args.glob)
             if dev is None:
@@ -190,12 +423,15 @@ def run(args):
             missing_logged = False
             try:
                 fd = open_serial(dev)
+                reader = SerialLines(fd)
                 LOG.info("tally light on %s", dev)
             except OSError as exc:
                 LOG.warning("cannot open %s: %s; retry", dev, exc)
                 time.sleep(RETRY_S)
                 continue
-        if relay.sock is None:
+            keeper.target, binp = read_target(args.firmware_dir)
+            keeper.reset(now)
+        if relay.sock is None and now >= relay_retry:
             try:
                 relay.connect()
                 LOG.info("relay %s:%d connected, joined as %s", args.host, args.port, args.name)
@@ -203,31 +439,70 @@ def run(args):
                 LOG.warning("relay %s:%d: %s; retry in %.0f s (the light runs on its WiFi)",
                             args.host, args.port, exc, RETRY_S)
                 relay.close()
-                time.sleep(RETRY_S)
-                continue
+                keeper.relay_lost()
+                relay_retry = now + RETRY_S
         try:
-            ready, _, _ = select.select([relay.sock], [], [], PING_EVERY_S / 2)
+            watch = [fd] + ([relay.sock] if relay.sock is not None else [])
+            ready, _, _ = select.select(watch, [], [], PING_EVERY_S / 2)
             lines = []
-            if ready:
+            if relay.sock is not None and relay.sock in ready:
                 for text in relay.texts():
+                    keeper.on_relay(text)
                     line = light_line(text)
                     if line is not None:
                         lines.append(line)
+            if fd in ready:
+                for line in reader.read():
+                    info = parse_version(line)
+                    if info is not None and keeper.on_version(info) == "flash-failed":
+                        keeper.flash_failed_after(dev, now)
+                        LOG.warning("FLASH FAILED: %s came back on v%d, not v%s", dev, info["fw"], keeper.target)
+                    logged = light_log_line(line)
+                    if logged:
+                        LOG.info("<- light %s", logged)
             now = time.monotonic()
-            if now - last_ping >= PING_EVERY_S:
+            reason = keeper.flash_reason(now, dev)
+            if reason:
+                why = keeper.flash_blocked(dev, now)
+                if why:
+                    if held != why:
+                        LOG.info("flash needed (%s) but %s", reason, why)
+                        held = why
+                else:
+                    held = None
+                    LOG.warning("FLASH %s: %s, esptool at %s baud", dev, reason, FLASH_BAUD)
+                    os.write(fd, b"UPDATING\n")  # violet "do not unplug"; esptool resets it next
+                    termios.tcdrain(fd)
+                    os.close(fd)
+                    fd = reader = None
+                    ok, detail = flash(args.firmware_dir, binp, dev)
+                    keeper.flash_done(dev, ok, time.monotonic())
+                    (LOG.info if ok else LOG.warning)("FLASH %s %s: %s", dev, "done" if ok else "FAILED", detail)
+                    continue
+            elif held is not None:
+                held = None
+            if relay.sock is not None and now - last_ping >= PING_EVERY_S:
                 lines.append(b"PING\n")
                 last_ping = now
+            for line in keeper.lines(now):
+                lines.append(line)
             for line in lines:
                 os.write(fd, line)
-                if line != b"PING\n":
+                word = line.split(b" ", 1)[0].strip()
+                if word in (b"SET-WIFI", b"SET-OTA"):
+                    LOG.info("-> light %s (from the credential, not logged)", word.decode())
+                elif line not in (b"PING\n", b"VERSION?\n") and not line.startswith(b"SET-ID"):
                     LOG.info("-> light %s", line.decode().strip())
         except ConnectionError as exc:
             LOG.warning("relay lost: %s; the light falls back to its WiFi", exc)
             relay.close()
+            keeper.relay_lost()
+            relay_retry = time.monotonic() + RETRY_S
         except OSError as exc:
             LOG.warning("light %s lost: %s", dev, exc)
-            os.close(fd)
-            fd = None
+            if fd is not None:
+                os.close(fd)
+            fd = reader = None
 
 
 def main():
@@ -237,7 +512,15 @@ def main():
     p.add_argument("--name", required=True, help="JOIN name, e.g. cam3-usb")
     p.add_argument("--device", help="the light's tty (default: the first CH340 on --glob)")
     p.add_argument("--glob", default="/dev/ttyUSB*")
+    p.add_argument("--id", type=int, help="the camera number sent as SET-ID (default: from the hostname camN)")
+    p.add_argument("--firmware-dir", default="/usr/local/lib/camera-box/tally",
+                   help="the installed tally-firmware artifact (FIRMWARE_VERSION, the bin, flasher/)")
+    p.add_argument("--conf", help="the SSID/PASSWORD/OTA file (default: the systemd credential tally-wifi)")
     args = p.parse_args()
+    if args.id is None:
+        args.id = camera_id(socket.gethostname())
+    if args.conf is None and os.environ.get("CREDENTIALS_DIRECTORY"):
+        args.conf = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "tally-wifi")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     run(args)
 

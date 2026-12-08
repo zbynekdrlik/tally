@@ -243,6 +243,11 @@ void setOta(const char *arg) {
     USE_SERIAL.printf("OTA-SET refused (want SET-OTA <password 1-%d>)\n", EE_OTA_MAX);
     return;
   }
+  // the cambox sends it once per session: an unchanged password costs no EEPROM write
+  if (strcmp(arg, ota_pass) == 0) {
+    USE_SERIAL.printf("OTA-SET ok (unchanged)\n");
+    return;
+  }
   for (int i = 0; i < EE_OTA_MAX; i++) EEPROM.write(EE_OTA + i, i < (int)pl ? arg[i] : 0);
   EEPROM.write(EE_OTA_MAGIC, OTA_MAGIC);
   EEPROM.commit();
