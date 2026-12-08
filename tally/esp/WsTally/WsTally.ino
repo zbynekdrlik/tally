@@ -33,6 +33,18 @@
 // issue 1578: the USB port (UART0), so a light on dev1 USB shows its own log
 #define USE_SERIAL Serial
 
+// issue 1578 (owner 8.12.2026): a light plugged into its cambox's USB is driven over USB; WiFi is the
+// fallback. The cambox sends the same text frames as the WebSocket (TALLY-PVW n, TALLY-PGM n, ...),
+// one per line, plus "PING" at least every 2 s. USB is the active source while a line arrived within
+// USB_TIMEOUT_MS; then WebSocket frames are ignored. Silent USB = the light follows the WebSocket.
+#define USB_TIMEOUT_MS 5000
+#define USB_LINE_MAX 64
+char usb_line[USB_LINE_MAX + 1];
+size_t usb_len = 0;
+bool usb_seen = false;
+unsigned long usb_last = 0;
+bool usb_was_active = false;
+
 #define SW_1 16
 #define SW_2 14
 #define SW_3 12
@@ -108,6 +120,38 @@ void doSignal(uint32_t color, int start_led = 0, int end_led = NUMPIXELS, float 
   signal_color = color; //set last
 }
 
+bool usbActive(unsigned long now) {
+  return usb_seen && (unsigned long)(now - usb_last) < USB_TIMEOUT_MS;
+}
+
+void parseMessage( uint8_t * payload );
+
+// issue 1578: read the USB serial lines; a complete line is a frame (or PING)
+void readUsb(unsigned long now) {
+  while (USE_SERIAL.available() > 0) {
+    int c = USE_SERIAL.read();
+    if (c < 0) break;
+    if (c == '\r') continue;
+    if (c == '\n') {
+      usb_line[usb_len] = 0;
+      if (usb_len > 0) {
+        usb_seen = true;
+        usb_last = now;
+        if (strcmp(usb_line, "PING") != 0) {
+          USE_SERIAL.printf("[usb] %s\n", usb_line);
+          parseMessage((uint8_t *)usb_line);
+        }
+      }
+      usb_len = 0;
+    } else if (usb_len < USB_LINE_MAX) {
+      usb_line[usb_len++] = (char)c;
+    } else {
+      usb_len = 0; // an overlong line is garbage: drop it
+      USE_SERIAL.printf("[usb] dropped an overlong line\n");
+    }
+  }
+}
+
 void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
 
 	switch(type) {
@@ -130,7 +174,11 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
 		case WStype_TEXT:
 			USE_SERIAL.printf("[WSc] get text: %s\n", payload);
       //String message = (char*)payload;
-      parseMessage(payload);
+      if (usbActive(millis())) {
+        USE_SERIAL.printf("[WSc] ignored (USB is the active source)\n");
+      } else {
+        parseMessage(payload);
+      }
 			break;
 		case WStype_BIN:
 			USE_SERIAL.printf("[WSc] get binary length: %u\n", length);
@@ -302,12 +350,7 @@ void setup() {
 	WiFi.begin(WIFI_SSID, WIFI_PASS);
 
 	//WiFi.disconnect();
-	while(WiFi.status() != WL_CONNECTED) {
-    doSignal(blue,0,1);
-    delay(100);
-    doSignal(black);
-    delay(400);
-	}
+	// issue 1578: no blocking wait for WiFi: a light on USB works without it; loop() shows blue
 
 	// server address, port and URL
 	webSocket.begin(HOST, PORT, "/");
@@ -335,12 +378,19 @@ void loop() {
 
   unsigned long currentMillis = millis();
 
+  readUsb(currentMillis);
+  bool usb_active = usbActive(currentMillis);
+  if (usb_active != usb_was_active) {
+    USE_SERIAL.printf("[src] %s t=%lus\n", usb_active ? "usb" : "wifi", currentMillis / 1000);
+    usb_was_active = usb_active;
+  }
+
   // issue 1578: one link line every 10 s (WiFi state, RSSI, WebSocket state)
   if ((unsigned long)(currentMillis - lastLinkLog) >= 10000) {
     lastLinkLog = currentMillis;
-    USE_SERIAL.printf("[link] t=%lus wifi=%d rssi=%d ch=%d ws=%d id=%d pgm=%d pvw=%d\n",
-                      currentMillis / 1000, WiFi.status(), WiFi.RSSI(), WiFi.channel(),
-                      io_status ? 1 : 0, tally_id, pgm, pvw);
+    USE_SERIAL.printf("[link] t=%lus src=%s wifi=%d rssi=%d ch=%d ws=%d id=%d pgm=%d pvw=%d\n",
+                      currentMillis / 1000, usb_active ? "usb" : "wifi", WiFi.status(), WiFi.RSSI(),
+                      WiFi.channel(), io_status ? 1 : 0, tally_id, pgm, pvw);
   }
 
 	if(WiFi.status() == WL_CONNECTED) {
@@ -351,7 +401,7 @@ void loop() {
     wifi_status = false;
   }
 
-  if( wifi_status == false || io_status == false || atem_status == false ){
+  if( !usb_active && (wifi_status == false || io_status == false || atem_status == false) ){
       uint32_t color = black;
       if( wifi_status == false ){
         color = blue;

@@ -55,3 +55,20 @@ The lights are Wemos D1 mini boards with a CH340 USB serial chip (`/dev/ttyUSB*`
 Colour after PGM/PVW: red when program == id, else green when preview == id, else gray (one LED).
 Status blinks: blue = no WiFi, orange = no WebSocket. The server sends `TALLY-PVW` before
 `TALLY-PGM`, because the firmware stores the old program camera on every `TALLY-PGM`.
+
+## USB control, WiFi fallback (issue 1578, owner 8.12.2026)
+
+A light plugged into its cambox's USB port is driven over USB; WiFi is only the fallback. The
+wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
+
+- The USB serial port (115200, the same CH340 port as the log) takes the WebSocket's text frames, one per
+  line (`TALLY-PVW n`, `TALLY-PGM n`, `TALLY-TRS`, `TALLY-LOCK 1|0`, `SET-LUMINANCE n`), plus `PING`.
+- USB is the active source while a line arrived within 5 s: WebSocket frames are then ignored and
+  logged as `[WSc] ignored (USB is the active source)`. The sender keeps it alive with `PING` at
+  least every 2 s.
+- 5 s without a USB line: the light follows the WebSocket again. Every switch logs `[src] usb|wifi`,
+  and the 10 s `[link]` line carries `src=`.
+- No blocking wait for WiFi at boot: a light on USB works with no WiFi at all (blue blink only when
+  neither source is live).
+- Proven on the two dev1 USB lights (8.12.2026): `[src] usb` on the first frame, WebSocket frames
+  ignored, `[src] wifi` 5 s after the last line, `[src] usb` again on the next frame.
