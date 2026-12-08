@@ -1,6 +1,7 @@
 """issue 1578 v3: cambox-tally keeps the light on its USB current -- VERSION?, the flash rules
 (owner 8.12.2026: never start while the camera shows program/preview, TEST and EVENT alike, recovery
 flash of a silent light, one failed flash per device per hour), SET-WIFI / SET-OTA / SET-ID."""
+import pytest
 import importlib.util
 import os
 import pty
@@ -228,8 +229,9 @@ def test_flash_runs_the_artifacts_esptool_with_the_pinned_shape(tmp_path):
     assert not ok and "rc=2" in detail
 
 
-def _gray_relay():
-    """A one-client WebSocket relay that answers the upgrade and sends TALLY-PVW 0 + TALLY-PGM 0."""
+def _gray_relay(one_write=False):
+    """A one-client WebSocket relay that answers the upgrade and sends TALLY-PVW 0 + TALLY-PGM 0;
+    one_write=True sends the 101 and both frames in ONE write, so they arrive with the handshake."""
     import socket
     import threading
     srv = socket.socket()
@@ -248,17 +250,24 @@ def _gray_relay():
                 if not chunk:
                     break
                 buf += chunk
-            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
-            for t in (b"TALLY-PVW 0", b"TALLY-PGM 0"):
-                c.sendall(bytes([0x81, len(t)]) + t)
+            head = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+            frames = b"".join(bytes([0x81, len(t)]) + t for t in (b"TALLY-PVW 0", b"TALLY-PGM 0"))
+            if one_write:
+                c.sendall(head + frames)
+            else:
+                c.sendall(head)
+                c.sendall(frames)
     threading.Thread(target=serve, daemon=True).start()
     return srv
 
 
-def test_the_service_flashes_a_silent_light_on_a_pty_end_to_end(tmp_path):
+@pytest.mark.parametrize("one_write", [False, True])
+def test_the_service_flashes_a_silent_light_on_a_pty_end_to_end(tmp_path, one_write):
     """The real run loop against a pty light that never answers, the relay saying gray: one
-    UPDATING line, one esptool run, then the reopened light is asked VERSION? again."""
-    relay = _gray_relay()
+    UPDATING line, one esptool run, then the reopened light is asked VERSION? again.
+    one_write (8.12.2026): TALLY frames that arrive in the same read as the 101 sat in the relay
+    buffer unparsed until the next relay byte, so the flash waited for gray forever."""
+    relay = _gray_relay(one_write)
     fw = tmp_path / "fw"
     (fw / "flasher").mkdir(parents=True)
     (fw / "FIRMWARE_VERSION").write_text("3\n")
