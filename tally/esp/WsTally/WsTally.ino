@@ -9,6 +9,7 @@
 #include <EEPROM.h>
 
 #include <ESP8266WiFi.h>
+#include <ArduinoOTA.h>
 //#include <ArduinoJson.h>
 
 #include <WebSocketsClient.h>
@@ -22,11 +23,13 @@
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 2
+#define FW_VERSION 3
 
-// EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password.
-// A firmware update over USB writes only the app region, so all of it survives the update.
-#define EEPROM_SIZE 100
+// EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
+// (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
+// so a v2 light keeps its WiFi on the update). A firmware update over USB or OTA writes only the app
+// region, so all of it survives the update.
+#define EEPROM_SIZE 166
 #define EE_LUMI 0
 #define EE_WIFI_MAGIC 1
 #define EE_SSID 2
@@ -34,6 +37,18 @@
 #define EE_PASS 35
 #define EE_PASS_MAX 64
 #define WIFI_MAGIC 0xA5
+#define EE_OTA_MAGIC 100
+#define EE_OTA 101
+#define EE_OTA_MAX 64
+#define OTA_MAGIC 0x5A
+// issue 1578 v3: ArduinoOTA for the WiFi-only lights (hand cameras behind a Teradek): the venue strih
+// pushes the firmware it carries (espota). No password stored = no OTA listener at all.
+char ota_pass[EE_OTA_MAX + 1] = "";
+bool ota_started = false;
+// set by the USB "UPDATING" line: the violet stays until the flash resets the chip
+bool updating = false;
+unsigned long updating_since = 0;
+#define UPDATING_MAX_MS 120000 // a flash that never came: back to normal after 2 min
 
 // issue 1578: no secret in the firmware. The WiFi comes from EEPROM (a "SET-WIFI" line on USB, sent
 // by the cambox from its root-only config); a local dev build may still compile one in as the default.
@@ -95,6 +110,14 @@ uint32_t pink = pixels.Color(255,190,200);
 uint32_t yellow = pixels.Color(255, 200, 0);
 
 int tally_id = 0;
+// issue 1578 v3: the DIP switches give the id at power-on; a cambox overrides it with "SET-ID <n>" over
+// USB (its camera number). The override lives in RAM only: the next power-on counts the DIP switches
+// again until a cambox assigns, so a hand light moved off a cambox never keeps a stale number.
+int dip_id = 0;
+bool id_from_usb = false;
+// a non-blocking red blink of the id (power-on, and whenever SET-ID changes it)
+int blink_steps = 0;
+unsigned long blink_next = 0;
 
 bool io_status = false;
 bool wifi_status = false;
@@ -116,6 +139,7 @@ bool signal_state = false;
 //
 
 String hostname = "ESP Tally";
+String base_hostname = "ESP";
 
 void doSignal(uint32_t color, int start_led = 0, int end_led = NUMPIXELS, float koef = 1){
   if( color == signal_color ){
@@ -160,8 +184,90 @@ void loadWifi() {
   }
 }
 
+const char *idSource() { return id_from_usb ? "usb" : "dip"; }
+
 void reportVersion() {
-  USE_SERIAL.printf("VERSION %d wifi=%s id=%d\n", FW_VERSION, wifi_ssid[0] ? "set" : "none", tally_id);
+  USE_SERIAL.printf("VERSION %d wifi=%s id=%d src=%s ota=%s\n", FW_VERSION, wifi_ssid[0] ? "set" : "none",
+                    tally_id, idSource(), ota_pass[0] ? "set" : "none");
+}
+
+// The JOIN the strih relay logs and lists: the hostname, then id / source / firmware version as
+// key=value fields (strih_tally.py splits them; an older relay keeps the whole text as the name).
+String joinText() {
+  return "JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION);
+}
+
+void startBlink() {
+  blink_steps = tally_id * 2;
+  blink_next = millis();
+}
+
+// "SET-ID <n>" (USB only): the cambox's camera number, RAM only. A change blinks the new id in red,
+// renames the WiFi hostname and re-JOINs the relay, so strih-tally lists the new number at once.
+void setId(const char *arg) {
+  int n = atoi(arg);
+  if (n < 1 || n > 99) {
+    USE_SERIAL.printf("ID-SET refused (want SET-ID <1..99>)\n");
+    return;
+  }
+  bool changed = (n != tally_id) || !id_from_usb;
+  id_from_usb = true;
+  if (!changed) return; // the cambox re-sends it every ~10 s: quiet unless it changes
+  USE_SERIAL.printf("ID-SET %d (was %d, dip %d)\n", n, tally_id, dip_id);
+  tally_id = n;
+  hostname = base_hostname + "-" + tally_id;
+  WiFi.hostname(hostname);
+  startBlink();
+  if (io_status) {
+    String message = joinText();
+    webSocket.sendTXT(message);
+  }
+  reportVersion();
+}
+
+void loadOta() {
+  if (EEPROM.read(EE_OTA_MAGIC) == OTA_MAGIC) {
+    for (int i = 0; i < EE_OTA_MAX; i++) ota_pass[i] = (char)EEPROM.read(EE_OTA + i);
+    ota_pass[EE_OTA_MAX] = 0;
+  } else {
+    ota_pass[0] = 0;
+  }
+}
+
+// "SET-OTA <password>" (USB only, never from the WebSocket): store the OTA password. The listener
+// starts once WiFi is up; a CHANGED password takes effect at the next power-on (ArduinoOTA fixes it
+// when it starts).
+void setOta(const char *arg) {
+  size_t pl = strlen(arg);
+  if (pl == 0 || pl > EE_OTA_MAX) {
+    USE_SERIAL.printf("OTA-SET refused (want SET-OTA <password 1-%d>)\n", EE_OTA_MAX);
+    return;
+  }
+  for (int i = 0; i < EE_OTA_MAX; i++) EEPROM.write(EE_OTA + i, i < (int)pl ? arg[i] : 0);
+  EEPROM.write(EE_OTA_MAGIC, OTA_MAGIC);
+  EEPROM.commit();
+  bool was = ota_pass[0] != 0;
+  loadOta();
+  USE_SERIAL.printf("OTA-SET ok%s\n", (ota_started && was) ? " (the running listener keeps the old password until power-on)" : "");
+}
+
+void startOta() {
+  if (ota_started || !ota_pass[0]) return;
+  ArduinoOTA.setHostname(hostname.c_str());
+  ArduinoOTA.setPassword(ota_pass);
+  // the "updating, do not unplug" signal: violet, blinking with the progress (loop() does not run
+  // during the transfer). Safe against a power cut: the image goes to free flash and is MD5-checked
+  // before eboot copies it at the reboot, so a cut during the download keeps the old firmware.
+  ArduinoOTA.onStart([]() { USE_SERIAL.printf("[ota] start\n"); doSignal(violet); });
+  ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
+    unsigned int step = total ? (done * 20u) / total : 0;
+    doSignal((step % 2) ? black : violet);
+  });
+  ArduinoOTA.onEnd([]() { USE_SERIAL.printf("[ota] end, rebooting\n"); });
+  ArduinoOTA.onError([](ota_error_t e) { USE_SERIAL.printf("[ota] error %u\n", (unsigned)e); });
+  ArduinoOTA.begin(false); // no mDNS: strih-tally pushes to the IP its JOIN came from
+  ota_started = true;
+  USE_SERIAL.printf("[ota] listening on %s:8266\n", WiFi.localIP().toString().c_str());
 }
 
 // "SET-WIFI <ssid>\t<password>" (USB only, never from the WebSocket): store it and join it now.
@@ -199,6 +305,18 @@ void readUsb(unsigned long now) {
         } else if (strncmp(usb_line, "SET-WIFI ", 9) == 0) {
           USE_SERIAL.printf("[usb] SET-WIFI (password not logged)\n");
           setWifi(usb_line + 9);
+        } else if (strncmp(usb_line, "SET-OTA ", 8) == 0) {
+          USE_SERIAL.printf("[usb] SET-OTA (password not logged)\n");
+          setOta(usb_line + 8);
+        } else if (strcmp(usb_line, "UPDATING") == 0) {
+          // issue 1578 v3: the cambox's last line before an esptool flash: violet = "updating, do
+          // not unplug". esptool resets the chip into its ROM loader next, so the ring stays as is.
+          USE_SERIAL.printf("[usb] UPDATING: a flash follows\n");
+          updating = true;
+          updating_since = now;
+          doSignal(violet);
+        } else if (strncmp(usb_line, "SET-ID ", 7) == 0) {
+          setId(usb_line + 7);
         } else if (strcmp(usb_line, "PING") != 0) {
           USE_SERIAL.printf("[usb] %s\n", usb_line);
           parseMessage((uint8_t *)usb_line);
@@ -229,7 +347,7 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
       io_status = true;
       doSignal(white,0,1);
 			// send message to server when Connected
-      String message = "JOIN " + hostname;
+      String message = joinText();
 			webSocket.sendTXT(message);
 		}
 			break;
@@ -346,6 +464,7 @@ void setup() {
     luminance = EEPROM.read(EE_LUMI);
   }
   loadWifi();
+  loadOta();
 
   doSignal(white,0,1); //power on
 
@@ -382,13 +501,8 @@ void setup() {
       tally_id += 4;
   }
 
-  for (int i = 0; i < tally_id; ++i)
-  {
-    doSignal(red,0,1);
-    delay(100);
-    doSignal(black);
-    delay(400);
-  }
+  dip_id = tally_id;
+  startBlink(); // the id in red, non-blocking: loop() runs it
 
     USE_SERIAL.print( "TALLY ID: " ); USE_SERIAL.println( tally_id );
     reportVersion();
@@ -403,7 +517,8 @@ void setup() {
     USE_SERIAL.printf("Default hostname: %s\n", WiFi.hostname().c_str());
   
     //Set new hostname
-    hostname = WiFi.hostname() + "-" + tally_id;
+    base_hostname = WiFi.hostname();
+    hostname = base_hostname + "-" + tally_id;
 
     //String hostname = WiFi.hostname() + "-" + tally_id;
     WiFi.hostname(hostname);
@@ -460,9 +575,30 @@ void loop() {
 	if(WiFi.status() == WL_CONNECTED) {
     webSocket.loop();
     wifi_status = true;
+    startOta();
+    if (ota_started) ArduinoOTA.handle();
   } else {
     webSocket.disconnect();
     wifi_status = false;
+  }
+
+  if (updating && (unsigned long)(currentMillis - updating_since) >= UPDATING_MAX_MS) {
+    updating = false;
+    signal_color = 1; // redraw the real state
+    USE_SERIAL.printf("[usb] no flash came after UPDATING: back to normal\n");
+  }
+  if (updating) return; // violet until the flash resets the chip
+
+  // issue 1578 v3: the id blink (power-on, a SET-ID change) runs before any other state is shown
+  if (blink_steps > 0) {
+    if ((long)(currentMillis - blink_next) >= 0) {
+      bool on = (blink_steps % 2) == 0;
+      if (on) doSignal(red, 0, 1); else doSignal(black);
+      blink_next = currentMillis + (on ? 100 : 400);
+      blink_steps--;
+      if (blink_steps == 0) signal_color = 1; // not a real colour: the next state is drawn again
+    }
+    return;
   }
 
   if( !usb_active && (wifi_status == false || io_status == false || atem_status == false) ){

@@ -13,7 +13,8 @@ def test_firmware_is_in_the_repo():
     # (SNV -> strih-snv, PP -> strih-pp); mDNS atemrpi.local is not resolved by every build
     assert '#define HOST "tally.lan"' in s
     assert "#define PORT 9240" in s
-    assert 'String message = "JOIN " + hostname;' in s
+    # issue 1578 v3: the JOIN carries id / src / fw after the hostname (joinText())
+    assert "String message = joinText();" in s and '"JOIN " + hostname + " id="' in s
 
 
 def test_firmware_reads_credentials_from_secrets_h():
