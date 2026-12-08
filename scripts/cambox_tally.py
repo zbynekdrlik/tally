@@ -89,13 +89,16 @@ def find_light(pattern, sysfs="/sys"):
     """The light's serial device: the CH340 (USB id 1a86) the firmware runs behind."""
     for dev in sorted(glob.glob(pattern)):
         base = os.path.basename(dev)
-        vid = "%s/class/tty/%s/device/../idVendor" % (sysfs, base)
-        try:
-            with open(vid) as f:
-                if f.read().strip() == "1a86":
-                    return dev
-        except OSError:
-            continue
+        node = os.path.realpath("%s/class/tty/%s/device" % (sysfs, base))
+        for _ in range(4):  # port -> interface -> USB device (idVendor); stop at the first one found
+            node = os.path.dirname(node)
+            try:
+                with open(os.path.join(node, "idVendor")) as f:
+                    if f.read().strip() == "1a86":
+                        return dev
+                    break
+            except FileNotFoundError:
+                continue
     return None
 
 
