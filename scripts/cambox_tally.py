@@ -466,7 +466,9 @@ def run(args):
             watch = [fd] + ([relay.sock] if relay.sock is not None else [])
             ready, _, _ = select.select(watch, [], [], PING_EVERY_S / 2)
             lines = []
-            if relay.sock is not None and relay.sock in ready:
+            # relay.buf: frames that came in the same read as the handshake (or a frame split over
+            # two reads) are parsed now, not at the relay's next byte, which may never come.
+            if relay.sock is not None and (relay.sock in ready or relay.buf):
                 for text in relay.texts():
                     keeper.on_relay(text)
                     line = light_line(text)
