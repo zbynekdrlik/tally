@@ -117,3 +117,27 @@ def test_setup_installs_it_before_the_read_only_flip_and_verify_grades_it_before
     assert verify.count('. "$HERE/lib/cambox-tally.sh"') == 1
     be = verify.find('TALLY_VERDICT="$(cambox_tally_verdict')
     assert 0 <= be < verify.find("# (q) .bak cruft drift")
+
+
+def _fake_tty(tmp_path, name, vendor):
+    """sysfs as the kernel lays out a USB serial port: the tty's device link points at the port node
+    under the USB interface, and idVendor sits on the USB device two levels up (dev1 8.12.2026)."""
+    port = tmp_path / "sys" / "devices" / "usb1" / "1-5" / "1-5:1.0" / name
+    port.mkdir(parents=True)
+    (tmp_path / "sys" / "devices" / "usb1" / "1-5" / "idVendor").write_text(vendor + "\n")
+    tty = tmp_path / "sys" / "class" / "tty" / name
+    tty.mkdir(parents=True)
+    (tty / "device").symlink_to(port)
+    (tmp_path / "dev").mkdir(exist_ok=True)
+    (tmp_path / "dev" / name).write_text("")
+
+
+def test_find_light_reads_the_usb_device_vendor_1578(tmp_path):
+    _fake_tty(tmp_path, "ttyUSB0", "1a86")
+    found = ct.find_light(str(tmp_path / "dev" / "ttyUSB*"), sysfs=str(tmp_path / "sys"))
+    assert found == str(tmp_path / "dev" / "ttyUSB0")
+
+
+def test_find_light_skips_another_usb_serial_1578(tmp_path):
+    _fake_tty(tmp_path, "ttyUSB0", "0403")  # an FTDI adapter, not a light
+    assert ct.find_light(str(tmp_path / "dev" / "ttyUSB*"), sysfs=str(tmp_path / "sys")) is None

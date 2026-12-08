@@ -85,11 +85,11 @@ def ws_parse(buf):
     return opcode, payload, buf[pos + n:]
 
 
-def find_light(pattern):
+def find_light(pattern, sysfs="/sys"):
     """The light's serial device: the CH340 (USB id 1a86) the firmware runs behind."""
     for dev in sorted(glob.glob(pattern)):
         base = os.path.basename(dev)
-        vid = "/sys/class/tty/%s/device/../idVendor" % base
+        vid = "%s/class/tty/%s/device/../idVendor" % (sysfs, base)
         try:
             with open(vid) as f:
                 if f.read().strip() == "1a86":
