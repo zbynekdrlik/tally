@@ -201,3 +201,11 @@ def test_read_ota_password_and_target(tmp_path):
     assert strih_tally.read_target(str(fw)) == (7, str(fw / "tally-firmware.bin"))
     (fw / "flasher/espota.py").unlink()
     assert strih_tally.read_target(str(fw)) == (None, None)
+
+
+def test_no_ota_before_the_tally_state_is_known(tmp_path, monkeypatch):
+    """Review 8.12.2026: OBS never read yet = unknown, never taken for gray."""
+    t = _tally(tmp_path, monkeypatch)
+    assert t.state is None
+    asyncio.run(t.ota_round(50.0))
+    assert _ota_log(tmp_path) == [] and t.ota_tried == {}

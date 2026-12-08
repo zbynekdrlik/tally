@@ -284,12 +284,20 @@ void setWifi(const char *arg) {
     USE_SERIAL.printf("WIFI-SET refused (want SET-WIFI <ssid>TAB<password>, ssid 1-%d, password 0-%d)\n", EE_SSID_MAX, EE_PASS_MAX);
     return;
   }
+  // an unchanged WiFi costs no EEPROM write and no reconnect (a sender may repeat it)
+  if (EEPROM.read(EE_WIFI_MAGIC) == WIFI_MAGIC && strlen(wifi_ssid) == sl && strncmp(wifi_ssid, arg, sl) == 0 &&
+      strlen(wifi_pass) == pl && strncmp(wifi_pass, tab + 1, pl) == 0) {
+    USE_SERIAL.printf("WIFI-SET ok (unchanged)\n");
+    reportVersion();
+    return;
+  }
   for (int i = 0; i < EE_SSID_MAX; i++) EEPROM.write(EE_SSID + i, i < (int)sl ? arg[i] : 0);
   for (int i = 0; i < EE_PASS_MAX; i++) EEPROM.write(EE_PASS + i, i < (int)pl ? tab[1 + i] : 0);
   EEPROM.write(EE_WIFI_MAGIC, WIFI_MAGIC);
   EEPROM.commit();
   loadWifi();
   USE_SERIAL.printf("WIFI-SET ok ssid=%s\n", wifi_ssid);
+  reportVersion();
   WiFi.disconnect();
   WiFi.begin(wifi_ssid, wifi_pass);
 }

@@ -242,26 +242,33 @@ class Keeper:
     """Pure: what the service sends to / does with the light on its USB, given what it saw.
 
     Rules (issue 1578, owner 8.12.2026, power is cut at events): a flash never STARTS while this
-    camera is on air (the relay's program or preview = this camera's id); it starts the moment the
-    light is gray. Updates run in TEST and EVENT alike. A light that never answers VERSION? (a
+    camera is on air (the relay's program or preview = this camera's id), nor while that is UNKNOWN
+    (no TALLY frame since the relay connected: at service start, a relay down); it starts the moment
+    the light is gray. Updates run in TEST and EVENT alike. A light that never answers VERSION? (a
     half-flashed or v1 light) is flashed at once (recovery); one failed flash per device per hour.
     """
 
     def __init__(self, cam_id, target, conf):
         self.cam_id, self.target, self.conf = cam_id, target, conf
         self.pgm = self.pvw = 0
+        self.tally_known = False  # a TALLY-PGM/PVW frame arrived since the relay (re)connected
         self.fail_at = {}        # device -> monotonic time of its last failed flash
         self.flash_pending_check = None  # the version a just-finished flash must show (kept over a reopen)
         self.reset(0.0)
 
     def reset(self, now):
         """A (re)opened light: nothing known about it yet."""
-        self.info = None
         self.opened_at = now
-        self.asked_at = None
-        self.first_ask = None  # the recovery wait counts from the first VERSION? actually sent
         self.id_at = None
         self.wifi_at = self.ota_at = None
+        self.reask()
+
+    def reask(self):
+        """Forget the light's VERSION and ask again (after a SET-WIFI / SET-OTA changed it); the
+        recovery wait starts over from the next VERSION? actually sent."""
+        self.info = None
+        self.asked_at = None
+        self.first_ask = None
 
     def on_air(self):
         return self.cam_id is not None and self.cam_id in (self.pgm, self.pvw)
@@ -277,10 +284,12 @@ class Keeper:
                 self.pgm = n
             else:
                 self.pvw = n
+            self.tally_known = True
 
     def relay_lost(self):
-        """No relay = the light shows no tally from it either: gray as far as updates go."""
+        """No relay = what the light shows (it falls back to its WiFi) is unknown: no flash starts."""
         self.pgm = self.pvw = 0
+        self.tally_known = False
 
     def on_version(self, info):
         """A VERSION line (an answer, or a light that just rebooted / changed its id). Returns
@@ -311,6 +320,8 @@ class Keeper:
 
     def flash_blocked(self, dev, now):
         """Why a needed flash must wait (str), or None."""
+        if not self.tally_known:
+            return "the tally state is unknown (no TALLY frame from the relay yet): the flash waits for gray"
         if self.on_air():
             return "camera %d is on air (pgm=%d pvw=%d): the flash waits for gray" % (self.cam_id, self.pgm, self.pvw)
         last = self.fail_at.get(dev)
@@ -339,10 +350,16 @@ class Keeper:
                 if self.first_ask is None:
                     self.first_ask = now
             return out
+        # A SET-WIFI / SET-OTA changes what VERSION reports: the light is asked again right after
+        # (reask), so a stored value is never sent once more on a stale `none` (each SET-WIFI is an
+        # EEPROM write + a WiFi reconnect). A light still reading none is retried after
+        # SET_SECRET_EVERY_S at most.
+        secret = False
         if self.info["wifi"] == "none" and self.conf.get("SSID"):
             if self.wifi_at is None or now - self.wifi_at >= SET_SECRET_EVERY_S:
                 out.append(("SET-WIFI %s\t%s\n" % (self.conf["SSID"], self.conf.get("PASSWORD", ""))).encode())
                 self.wifi_at = now
+                secret = True
         # SET-OTA once per session even when the light reports one (it cannot say WHICH: a light
         # from another box or the bench takes the venue's; an unchanged one costs no EEPROM write),
         # then again only while it still reads ota=none
@@ -350,6 +367,10 @@ class Keeper:
             if self.ota_at is None or (self.info["ota"] == "none" and now - self.ota_at >= SET_SECRET_EVERY_S):
                 out.append(("SET-OTA %s\n" % self.conf["OTA"]).encode())
                 self.ota_at = now
+                secret = True
+        if secret:
+            self.reask()
+            return out
         if self.cam_id is not None and self.info["fw"] >= 3:
             if self.id_at is None or now - self.id_at >= SET_ID_EVERY_S:
                 out.append(b"SET-ID %d\n" % self.cam_id)
@@ -471,8 +492,11 @@ def run(args):
                 else:
                     held = None
                     LOG.warning("FLASH %s: %s, esptool at %s baud", dev, reason, FLASH_BAUD)
-                    os.write(fd, b"UPDATING\n")  # violet "do not unplug"; esptool resets it next
-                    termios.tcdrain(fd)
+                    try:
+                        os.write(fd, b"UPDATING\n")  # violet "do not unplug"; esptool resets it next
+                        termios.tcdrain(fd)
+                    except (OSError, termios.error) as exc:  # unplugged right now: the flash fails below
+                        LOG.warning("UPDATING to %s: %s", dev, exc)
                     os.close(fd)
                     fd = reader = None
                     ok, detail = flash(args.firmware_dir, binp, dev)

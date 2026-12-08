@@ -519,9 +519,13 @@ class Tally:
             await self.ota_round(time.monotonic())
 
     async def ota_round(self, now):
-        """One pass over the connected lights: log each verdict change, update at most one light."""
+        """One pass over the connected lights: log each verdict change, update at most one light.
+        Nothing before the program/preview is known (OBS never read yet): an unknown state is never
+        taken for gray."""
+        if self.state is None:
+            return
         target, binp = read_target(self.firmware_dir)
-        pgm, pvw = self.state or (0, 0)
+        pgm, pvw = self.state
         for lt in sorted(self.lights.values(), key=lambda x: x["ip"]):
             verdict, why = decision.ota_verdict(lt, target, pgm, pvw, self.ota_tried.get(lt["ip"]), now)
             if verdict == "go" and not self.ota_password:

@@ -58,13 +58,25 @@ def test_an_older_light_is_flashed_only_when_gray():
     assert k.flash_blocked("/dev/ttyUSB0", 2.5) is None  # gray: at once, no hold time
 
 
-def test_no_rig_mode_gate_and_no_relay_means_gray():
+def test_no_rig_mode_gate_and_an_unknown_tally_state_blocks_a_flash():
+    """Review 8.12.2026: an unknown state (service start, relay down) is never taken for gray."""
     src = SCRIPT.read_text()
     assert "rig-mode" not in src and "rig_mode" not in src and "EVENT" not in src.replace("TEST and EVENT alike", "")
     k = keeper()
+    assert "unknown" in k.flash_blocked("/dev/ttyUSB0", 0.0)       # nothing from the relay yet
+    k.on_relay("TALLY-PVW 0")
+    assert k.flash_blocked("/dev/ttyUSB0", 0.0) is None
     k.on_relay("TALLY-PGM 4")
     k.relay_lost()
-    assert k.flash_blocked("/dev/ttyUSB0", 0.0) is None
+    assert "unknown" in k.flash_blocked("/dev/ttyUSB0", 0.0)       # relay down: what the light shows is unknown
+    k.on_relay("JOIN cam9-usb")                                     # not a tally frame
+    assert "unknown" in k.flash_blocked("/dev/ttyUSB0", 0.0)
+
+
+def gray(k):
+    k.on_relay("TALLY-PVW 0")
+    k.on_relay("TALLY-PGM 0")
+    return k
 
 
 def test_a_silent_light_is_flashed_at_once_as_recovery():
@@ -74,7 +86,7 @@ def test_a_silent_light_is_flashed_at_once_as_recovery():
     assert k.lines(10.0) == [b"VERSION?\n"]
     assert k.flash_reason(10.0 + ct.VERSION_WAIT_S - 0.5, "d") is None
     assert k.flash_reason(10.0 + ct.VERSION_WAIT_S, "d").startswith("recovery")
-    assert k.flash_blocked("d", 10.0 + ct.VERSION_WAIT_S) is None
+    assert gray(k).flash_blocked("d", 10.0 + ct.VERSION_WAIT_S) is None
 
 
 def test_a_current_light_or_no_firmware_installed_is_left_alone():
@@ -88,7 +100,7 @@ def test_a_current_light_or_no_firmware_installed_is_left_alone():
 
 
 def test_one_failed_flash_per_device_per_hour():
-    k = keeper()
+    k = gray(keeper())
     k.reset(0.0)
     k.flash_done("d", False, 50.0)
     assert "an hour" in k.flash_blocked("d", 50.0 + 3599)
@@ -119,24 +131,53 @@ def test_wifi_ota_and_id_from_the_credential():
     k = keeper()
     k.reset(0.0)
     k.on_version(ct.parse_version("VERSION 3 wifi=none id=1 src=dip ota=none"))
-    assert k.lines(1.0) == [b"SET-WIFI venue\tpw\n", b"SET-OTA ota-pw\n", b"SET-ID 4\n"]
-    assert k.lines(2.0) == []
-    assert k.lines(11.0) == [b"SET-ID 4\n"]  # every ~10 s
-    assert k.lines(61.0) == [b"SET-WIFI venue\tpw\n", b"SET-OTA ota-pw\n", b"SET-ID 4\n"]
-    k.on_version(ct.parse_version(V3))  # a reboot / an id change: SET-ID at once
-    assert k.lines(62.0) == [b"SET-ID 4\n"]
-    assert k.lines(200.0) == [b"SET-ID 4\n"]  # ota=set now: no more SET-OTA this session
+    assert k.lines(1.0) == [b"SET-WIFI venue\tpw\n", b"SET-OTA ota-pw\n"]
+    assert k.lines(1.5) == [b"VERSION?\n"]   # asked again at once: what it stored decides the next line
+    k.on_version(ct.parse_version("VERSION 3 wifi=set id=1 src=dip ota=set"))
+    assert k.lines(2.0) == [b"SET-ID 4\n"]
+    assert k.lines(11.0) == []
+    assert k.lines(12.0) == [b"SET-ID 4\n"]  # every ~10 s
+    assert k.lines(200.0) == [b"SET-ID 4\n"]  # stored: never SET-WIFI / SET-OTA again this session
+
+
+def test_a_stored_wifi_is_never_resent_on_a_stale_none():
+    """Review 8.12.2026: each SET-WIFI is an EEPROM write + a WiFi reconnect on the light."""
+    k = keeper()
+    k.reset(0.0)
+    k.on_version(ct.parse_version("VERSION 3 wifi=none id=1 src=dip ota=set"))
+    sent = []
+    for t in range(1, 600):
+        sent += k.lines(float(t))
+        if k.info is None and k.asked_at is not None:
+            k.on_version(ct.parse_version("VERSION 3 wifi=set id=4 src=usb ota=set"))
+    assert sent.count(b"SET-WIFI venue\tpw\n") == 1, sent
+    assert sent.count(b"SET-OTA ota-pw\n") == 1, sent
+
+
+def test_a_light_that_keeps_reading_none_is_retried_at_most_once_a_minute():
+    k = keeper()
+    k.reset(0.0)
+    sent = []
+    for t in range(0, 301):
+        sent += k.lines(float(t))
+        if k.info is None and k.asked_at is not None:
+            k.on_version(ct.parse_version("VERSION 3 wifi=none id=1 src=dip ota=set"))
+    assert 1 <= sent.count(b"SET-WIFI venue\tpw\n") <= 6, sent
+    assert k.flash_reason(300.0, "d") is None   # re-asking never turns into a recovery flash
 
 
 def test_set_ota_once_per_session_even_when_the_light_has_one():
     k = keeper()
     k.reset(0.0)
     k.on_version(ct.parse_version(V3))
-    assert k.lines(1.0) == [b"SET-OTA ota-pw\n", b"SET-ID 4\n"]
+    assert k.lines(1.0) == [b"SET-OTA ota-pw\n"]
+    assert k.lines(1.5) == [b"VERSION?\n"]
+    k.on_version(ct.parse_version(V3))
+    assert k.lines(2.0) == [b"SET-ID 4\n"]
     assert k.lines(100.0) == [b"SET-ID 4\n"]
     k.reset(200.0)  # replugged: a new session
     k.on_version(ct.parse_version(V3))
-    assert k.lines(201.0) == [b"SET-OTA ota-pw\n", b"SET-ID 4\n"]
+    assert k.lines(201.0) == [b"SET-OTA ota-pw\n"]
 
 
 def test_a_v2_light_gets_no_v3_lines_and_no_credential_no_secret_lines():
@@ -187,9 +228,37 @@ def test_flash_runs_the_artifacts_esptool_with_the_pinned_shape(tmp_path):
     assert not ok and "rc=2" in detail
 
 
+def _gray_relay():
+    """A one-client WebSocket relay that answers the upgrade and sends TALLY-PVW 0 + TALLY-PGM 0."""
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+
+    def serve():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = c.recv(1024)
+                if not chunk:
+                    break
+                buf += chunk
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+            for t in (b"TALLY-PVW 0", b"TALLY-PGM 0"):
+                c.sendall(bytes([0x81, len(t)]) + t)
+    threading.Thread(target=serve, daemon=True).start()
+    return srv
+
+
 def test_the_service_flashes_a_silent_light_on_a_pty_end_to_end(tmp_path):
-    """The real run loop against a pty light that never answers: one UPDATING line, one esptool
-    run, then the reopened light is asked VERSION? again."""
+    """The real run loop against a pty light that never answers, the relay saying gray: one
+    UPDATING line, one esptool run, then the reopened light is asked VERSION? again."""
+    relay = _gray_relay()
     fw = tmp_path / "fw"
     (fw / "flasher").mkdir(parents=True)
     (fw / "FIRMWARE_VERSION").write_text("3\n")
@@ -204,8 +273,9 @@ def test_the_service_flashes_a_silent_light_on_a_pty_end_to_end(tmp_path):
         "import sys\nsys.path.insert(0, %r)\nimport importlib.util\n"
         "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ct)\nct.VERSION_WAIT_S = 1.0\nct.VERSION_ASK_EVERY_S = 0.3\n"
-        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '192.0.2.1', '--port', '9', '--device', %r,"
-        " '--id', '4', '--firmware-dir', %r]\nct.main()\n" % (str(SCRIPT.parent), str(SCRIPT), dev, str(fw)))
+        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
+        " '--id', '4', '--firmware-dir', %r]\nct.main()\n"
+        % (str(SCRIPT.parent), str(SCRIPT), relay.getsockname()[1], dev, str(fw)))
     p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     got = b""
     try:
@@ -221,7 +291,43 @@ def test_the_service_flashes_a_silent_light_on_a_pty_end_to_end(tmp_path):
         out = p.communicate()[0]
         os.close(master)
         os.close(slave)
+        relay.close()
     assert log.read_text().splitlines() == [dev], out
     assert b"UPDATING\n" in got
     assert got.index(b"VERSION?") < got.index(b"UPDATING") < got.rindex(b"VERSION?")
     assert "FLASH %s: recovery" % dev in out and "FLASH %s done" % dev in out
+
+
+def test_without_the_relay_a_silent_light_is_never_flashed_on_a_pty(tmp_path):
+    """Review 8.12.2026: no relay = the tally state is unknown, so not even a recovery flash starts."""
+    fw = tmp_path / "fw"
+    (fw / "flasher").mkdir(parents=True)
+    (fw / "FIRMWARE_VERSION").write_text("3\n")
+    (fw / "tally-firmware.bin").write_bytes(b"x")
+    log = tmp_path / "flashed"
+    (fw / "flasher/esptool.py").write_text("open(%r, 'a').write('x')\n" % str(log))
+    master, slave = pty.openpty()
+    dev = os.ttyname(slave)
+    drv = tmp_path / "drv.py"
+    drv.write_text(
+        "import sys\nsys.path.insert(0, %r)\nimport importlib.util\n"
+        "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ct)\nct.VERSION_WAIT_S = 0.5\nct.VERSION_ASK_EVERY_S = 0.2\n"
+        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '192.0.2.1', '--port', '9', '--device', %r,"
+        " '--id', '4', '--firmware-dir', %r]\nct.main()\n" % (str(SCRIPT.parent), str(SCRIPT), dev, str(fw)))
+    p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        import select
+        import time
+        end = time.time() + 5
+        while time.time() < end:
+            r, _, _ = select.select([master], [], [], 0.2)
+            if r:
+                os.read(master, 4096)
+    finally:
+        p.kill()
+        out = p.communicate()[0]
+        os.close(master)
+        os.close(slave)
+    assert not log.exists(), out
+    assert "tally state is unknown" in out, out

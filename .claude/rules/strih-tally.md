@@ -192,6 +192,19 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
   takes no rig mode; a test pins its signature.
 - **Never START a flash/OTA while the light shows PGM (red) or PVW (green).** Wait until gray, no hold
   time. A light that does not answer `VERSION?` (v1/v2, broken) is flashed at once over USB (recovery).
+- **An UNKNOWN tally state is never gray** (review 8.12.2026): the cambox `Keeper.tally_known` is false
+  until a `TALLY-PGM/PVW` frame arrives after the relay connected and again whenever the relay is lost;
+  the strih skips its OTA round while `state is None` (OBS never read). This holds for a recovery flash
+  too: a v1 light may be showing red over its WiFi while the cambox cannot see the relay.
+- **Accepted window:** a flash started on gray runs to its end (esptool up to `FLASH_TIMEOUT_S`, the OTA
+  up to `OTA_TIMEOUT_S`); if the camera is cut to program meanwhile, that light shows violet, not red,
+  until the flash ends. The cambox does not read the relay during its flash.
+- **The recovery flash takes the first CH340 (USB id 1a86) tty** (`find_light`): a cambox carries only
+  the tally light on a CH340. Another CH340 serial device on a cambox would be flashed after 8 s of
+  silence: give `--device` in the unit then.
+- **SET-WIFI / SET-OTA are followed by a fresh `VERSION?`** (`Keeper.reask`), and the firmware skips an
+  unchanged SET-WIFI (no EEPROM write, no reconnect) and reports VERSION after it: a stored value is never
+  re-sent on a stale `wifi=none`.
 - **Violet = updating, do not unplug:** over USB the cambox sends ONE `UPDATING` line right before
   esptool; over WiFi the firmware's own OTA handler blinks violet with the progress.
 - **Once per hour per light**, never a tight retry: `FLASH_FAIL_HOLD_S` (cambox, per tty) /

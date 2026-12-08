@@ -103,3 +103,14 @@ def test_the_id_blink_never_blocks_the_loop():
     assert not re.search(r"for \(int i = 0; i < tally_id;", setup)
     loop = _fn(s, "void loop(")
     assert "blink_steps--" in loop
+
+
+def test_set_wifi_skips_an_unchanged_value_and_reports_its_version():
+    """Review 8.12.2026: a repeated SET-WIFI must cost no EEPROM write and no reconnect, and the
+    light says what it stored at once (the cambox re-asks VERSION after every SET-WIFI)."""
+    src = (REPO / "tally/esp/WsTally/WsTally.ino").read_text()
+    body = src[src.index("void setWifi(const char *arg) {"):]
+    body = body[:body.index("\n}\n")]
+    unchanged = body.index("WIFI-SET ok (unchanged)")
+    assert unchanged < body.index("EEPROM.commit()") < body.index("WiFi.begin(")
+    assert body.count("reportVersion();") == 2
