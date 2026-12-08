@@ -36,6 +36,15 @@ verify-strih item 42 (scripts/lib/strih-tally.sh).
     `tally` link per connected lamp (to = cam<n>, detail = program/preview/off; warn after 3 connects
     in 10 min).
 
+  * LIGHTS (issue 1578 v3): a v3 light JOINs as `JOIN <host> id=<n> src=usb|dip fw=<v>`
+    (strih_tally_decision.parse_join); /state lists every connected light (a `<cambox>-usb` bridge is
+    not one) and the tally ids two lights claim, which are logged on every change. A WiFi (dip)
+    light on firmware >= 3 older than the installed artifact (/usr/local/lib/camera-box/tally) is
+    updated over the air with the artifact's espota.py: never STARTED while that camera shows program
+    or preview, one attempt per light per hour, bounded (OTA_TIMEOUT_S), logged; the OTA password
+    (OTA= of the systemd credential `tally-wifi`) reaches espota on stdin, never argv. TEST and
+    EVENT alike (owner 8.12.2026).
+
 One log line per state change, tally JOIN/leave, OBS connect/disconnect, transition and gray fallback.
 """
 import argparse
@@ -46,6 +55,7 @@ import json
 import logging
 import os
 import signal
+import sys
 import time
 
 from websockets.asyncio.client import connect
@@ -81,6 +91,45 @@ SEND_TIMEOUT_S = 2.0
 # WS keepalive to OBS: a hung OBS (TCP open, nothing answering) is dropped within ~10 s.
 OBS_PING_S = 5.0
 NDI_INPUT_KIND = "ndi_source"
+FIRMWARE_DIR = "/usr/local/lib/camera-box/tally"
+OTA_CHECK_S = 5.0
+OTA_TIMEOUT_S = 150.0
+OTA_HOST_PORT = 9241   # espota's fixed TCP port the light connects back to (one OTA at a time)
+# The OTA child: espota.serve from the artifact's flasher dir, the password read from stdin.
+OTA_RUNNER = (
+    "import logging, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import espota\n"
+    "logging.basicConfig(level=logging.INFO, format='%(message)s')\n"
+    "pw = sys.stdin.readline().rstrip('\\n')\n"
+    "sys.exit(espota.serve(sys.argv[2], '0.0.0.0', 8266, int(sys.argv[3]), pw, sys.argv[4]))\n"
+)
+
+
+def read_ota_password(path):
+    """OTA= of the tally-wifi credential file, "" when absent/unreadable."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f.read().splitlines():
+                k, sep, v = line.partition("=")
+                if sep and k == "OTA":
+                    return v
+    except OSError:
+        return ""
+    return ""
+
+
+def read_target(fwdir):
+    """(FIRMWARE_VERSION, bin path) of the installed artifact, (None, None) when incomplete."""
+    try:
+        with open(os.path.join(fwdir, "FIRMWARE_VERSION"), encoding="ascii") as f:
+            ver = int(f.read().strip())
+    except (OSError, ValueError):
+        return None, None
+    binp = os.path.join(fwdir, "tally-firmware.bin")
+    if not (os.path.isfile(binp) and os.path.isfile(os.path.join(fwdir, "flasher", "espota.py"))):
+        return None, None
+    return ver, binp
 
 
 class ObsRequestError(RuntimeError):
@@ -169,8 +218,16 @@ def clean_name(raw):
 
 
 class Tally:
-    def __init__(self, obs_url, resend_s=10.0, obs_loss_s=10.0, retry_s=2.0):
+    def __init__(self, obs_url, resend_s=10.0, obs_loss_s=10.0, retry_s=2.0, firmware_dir=FIRMWARE_DIR,
+                 ota_password="", ota_port=OTA_HOST_PORT):
         self.obs_url = obs_url
+        self.firmware_dir = firmware_dir
+        self.ota_password = ota_password
+        self.ota_port = ota_port
+        self.lights = {}       # conn -> {"name", "ip", "id", "src", "fw"} (issue 1578 v3)
+        self.dups = {}
+        self.ota_tried = {}    # light ip -> monotonic time of its last OTA attempt
+        self._ota_said = {}    # light ip -> the last verdict logged (one line per change)
         self.resend_s = resend_s
         self.obs_loss_s = obs_loss_s
         self.retry_s = retry_s
@@ -206,6 +263,7 @@ class Tally:
         self.clients.discard(conn)
         self._locks.pop(conn, None)
         self._ignored.discard(conn)
+        self.lights.pop(conn, None)
         return self.joined.pop(conn, None)
 
     async def _send_one(self, conn, texts):
@@ -260,19 +318,38 @@ class Tally:
                         LOG.info("client %s sent a non-tally text, not relayed (logged once): %.40r", peer, text)
                     continue
                 if command == "JOIN":
-                    name = clean_name(text[5:])
+                    host, fields = decision.parse_join(text)
+                    name = clean_name(host)
                     self.joined[conn] = name
                     now = time.monotonic()
                     self.join_times[name] = [t for t in self.join_times.get(name, ())
                                              if now - t <= decision.FLAP_WINDOW_S] + [now]
-                    text = f"JOIN {name}"
-                    LOG.info("JOIN %s %s", name, peer)
+                    extra = "".join(f" {k}={fields[k]}" for k in ("id", "src", "fw") if k in fields)
+                    text = f"JOIN {name}{extra}"
+                    LOG.info("JOIN %s%s %s", name, extra, peer)
+                    if decision.is_bridge(name):
+                        self.lights.pop(conn, None)
+                    else:
+                        self.lights[conn] = {"name": name, "ip": peer,
+                                             "id": fields.get("id") or decision.lamp_id(name),
+                                             "src": fields.get("src"), "fw": fields.get("fw")}
+                    self._check_duplicates()
                 await self.send_all([text], exclude=conn)
         except Exception as exc:  # noqa: BLE001 -- a broken (or oversized-frame) client is just gone
             LOG.info("client %s read error: %s", peer, exc)
         finally:
             name = self._forget(conn)
             LOG.info("LEAVE %s %s", name or "(no JOIN)", peer)
+            self._check_duplicates()
+
+    def _check_duplicates(self):
+        dups = decision.duplicate_ids(self.lights.values())
+        if dups != self.dups:
+            for n, names in sorted(dups.items()):
+                LOG.warning("DUPLICATE tally id %d on %s: those lights show the same camera", n, ", ".join(names))
+            if not dups:
+                LOG.info("no duplicate tally ids any more")
+            self.dups = dups
 
     def state_json(self):
         pgm, pvw = self.state or (0, 0)
@@ -285,6 +362,9 @@ class Tally:
             "obs_connected": self.obs_connected,
             "camera_inputs": len(self.cameras),
             "tallies": sorted(f"{self._peer(c)} {n}" for c, n in self.joined.items()),
+            "lights": sorted(self.lights.values(), key=lambda lt: (lt["name"], lt["ip"])),
+            "duplicate_ids": {str(n): names for n, names in sorted(self.dups.items())},
+            "firmware": read_target(self.firmware_dir)[0],
         }
 
     def status_json(self):
@@ -433,6 +513,52 @@ class Tally:
             if self.state is not None:
                 await self.send_all(self._resend_texts())
 
+    async def ota_loop(self):
+        while True:
+            await asyncio.sleep(OTA_CHECK_S)
+            await self.ota_round(time.monotonic())
+
+    async def ota_round(self, now):
+        """One pass over the connected lights: log each verdict change, update at most one light."""
+        target, binp = read_target(self.firmware_dir)
+        pgm, pvw = self.state or (0, 0)
+        for lt in sorted(self.lights.values(), key=lambda x: x["ip"]):
+            verdict, why = decision.ota_verdict(lt, target, pgm, pvw, self.ota_tried.get(lt["ip"]), now)
+            if verdict == "go" and not self.ota_password:
+                verdict, why = "never", "no OTA password in the tally-wifi credential"
+            said = f"{verdict}: {why}"
+            if self._ota_said.get(lt["ip"]) != said and not (verdict == "never" and why.startswith("current")):
+                LOG.info("OTA %s %s (v%s): %s", lt["name"], lt["ip"], lt.get("fw"), said)
+            self._ota_said[lt["ip"]] = said
+            if verdict == "go":
+                self.ota_tried[lt["ip"]] = now
+                await self.ota_push(lt, binp, target)
+                return
+
+    async def ota_push(self, light, binp, target):
+        """espota.serve in a child, bounded by OTA_TIMEOUT_S; the password on its stdin."""
+        LOG.warning("OTA %s %s: pushing v%s (the light shows violet; it reboots when done)", light["name"],
+                    light["ip"], target)
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", "-c", OTA_RUNNER, os.path.join(self.firmware_dir, "flasher"), light["ip"],
+            str(self.ota_port), binp, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate((self.ota_password + "\n").encode()), OTA_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            LOG.warning("OTA %s %s FAILED: no result after %.0f s (killed); next try after an hour",
+                        light["name"], light["ip"], OTA_TIMEOUT_S)
+            return False
+        tail = " | ".join(ln for ln in out.decode("utf-8", "replace").splitlines()[-3:] if ln.strip())
+        if proc.returncode == 0:
+            LOG.info("OTA %s %s done: %s", light["name"], light["ip"], tail)
+            return True
+        LOG.warning("OTA %s %s FAILED rc=%d: %s; next try after an hour", light["name"], light["ip"],
+                    proc.returncode, tail)
+        return False
+
     async def fallback_loop(self):
         while True:
             await asyncio.sleep(min(1.0, self.obs_loss_s / 3))
@@ -455,7 +581,8 @@ class Tally:
     async def start_server(self, host, port):
         self._server = await serve(self.handler, host, port, process_request=self.process_request,
                                    max_size=MAX_FRAME_BYTES)
-        self._tasks = [asyncio.create_task(c) for c in (self.obs_loop(), self.resend_loop(), self.fallback_loop())]
+        self._tasks = [asyncio.create_task(c) for c in (self.obs_loop(), self.resend_loop(), self.fallback_loop(),
+                                                        self.ota_loop())]
         return self._server
 
     async def stop(self):
@@ -470,7 +597,13 @@ class Tally:
 
 
 async def _run(args):
-    tally = Tally(args.obs, resend_s=args.resend_s, obs_loss_s=args.obs_loss_s, retry_s=args.retry_s)
+    conf = args.conf
+    if conf is None and os.environ.get("CREDENTIALS_DIRECTORY"):
+        conf = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "tally-wifi")
+    tally = Tally(args.obs, resend_s=args.resend_s, obs_loss_s=args.obs_loss_s, retry_s=args.retry_s,
+                  firmware_dir=args.firmware_dir, ota_password=read_ota_password(conf) if conf else "")
+    LOG.info("tally firmware %s: v%s, OTA password %s", args.firmware_dir, read_target(args.firmware_dir)[0],
+             "set" if tally.ota_password else "none (no OTA updates)")
     server = await tally.start_server(args.host, args.port)
     LOG.info("strih-tally listening on %s:%d (OBS %s)", args.host, args.port, args.obs)
     stop = asyncio.Event()
@@ -492,6 +625,8 @@ def main(argv=None):
     p.add_argument("--resend-s", type=float, default=10.0)
     p.add_argument("--obs-loss-s", type=float, default=10.0)
     p.add_argument("--retry-s", type=float, default=2.0)
+    p.add_argument("--firmware-dir", default=FIRMWARE_DIR)
+    p.add_argument("--conf", help="the OTA= file (default: the systemd credential tally-wifi)")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     asyncio.run(_run(args))

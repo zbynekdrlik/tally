@@ -153,3 +153,66 @@ def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, pr
     return {"app": app, "version": version, "run_id": run_id, "health": health, "problems": problems,
             "pgm": pgm, "pvw": pvw, "program_scene": program_scene, "preview_scene": preview_scene,
             "obs_connected": obs_connected, "links": links}
+
+
+# --- issue 1578 v3: the light list, duplicate ids, the OTA update ----------------------------------
+
+OTA_EVERY_S = 3600.0   # one OTA attempt per light per hour, never a tight retry
+_JOIN_FIELD = re.compile(r"^(id|src|fw)=(\S{1,16})$")
+
+
+def parse_join(text):
+    """`JOIN <host> [id=<n>] [src=usb|dip] [fw=<v>]` -> (host, {"id": int, "src": str, "fw": int}).
+    A v1/v2 light sends only the host (fields absent); a field that does not parse is left out."""
+    words = text.split()[1:]
+    host = words[0] if words else ""
+    fields = {}
+    for w in words[1:]:
+        m = _JOIN_FIELD.match(w)
+        if not m:
+            continue
+        k, v = m.groups()
+        if k in ("id", "fw"):
+            if v.isdigit():
+                fields[k] = int(v)
+        elif v in ("usb", "dip"):
+            fields[k] = v
+    return host, fields
+
+
+def is_bridge(name):
+    """A cambox USB bridge joins as `<cambox>-usb`; it is not a light."""
+    return (name or "").endswith("-usb")
+
+
+def duplicate_ids(lights):
+    """{id: sorted names} for every tally id two or more connected lights claim (lights: dicts with
+    "name", "ip" and optional "id")."""
+    by_id = {}
+    for lt in lights:
+        if lt.get("id"):
+            by_id.setdefault(lt["id"], []).append("%s (%s)" % (lt["name"], lt["ip"]))
+    return {i: sorted(n) for i, n in by_id.items() if len(n) > 1}
+
+
+def ota_verdict(light, target, pgm, pvw, last_try, now):
+    """Why a WiFi light is (not) updated over the air now: ("go", why) / ("wait", why) / ("never", why).
+
+    Owner 8.12.2026: only a DIP-sourced light (a USB light is the cambox's job), only firmware >= 3
+    (ArduinoOTA came with v3; an older light needs USB once), only when older than the installed
+    artifact, never STARTED while the light shows program or preview (red / green), and one attempt
+    per light per hour. TEST and EVENT alike."""
+    fw = light.get("fw")
+    if target is None:
+        return "never", "no tally firmware installed on this box"
+    if fw is None or fw < 3:
+        return "never", "firmware v%s predates OTA: plug it into a cambox USB once" % (fw or "1/2")
+    if light.get("src") != "dip":
+        return "never", "driven over USB: its cambox updates it"
+    if fw >= target:
+        return "never", "current (v%d)" % fw
+    if light.get("id") in (pgm, pvw) and light.get("id"):
+        return "wait", "on air (pgm=%d pvw=%d): the update waits for gray" % (pgm, pvw)
+    if last_try is not None and now - last_try < OTA_EVERY_S:
+        return "wait", "tried %.0f min ago: next try after an hour" % ((now - last_try) / 60)
+    return "go", "update v%d -> v%d" % (fw, target)

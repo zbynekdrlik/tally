@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from test_tally_firmware_lib_1578 import _artifact
+
 REPO = Path(__file__).resolve().parent.parent.parent
 SCRIPTS = REPO / "scripts"
 LIB = SCRIPTS / "lib" / "strih-tally.sh"
@@ -37,7 +39,8 @@ VERIFY = SCRIPTS / "verify-strih.sh"
 UNIT_TPL = REPO / "systemd" / "strih-tally.service.in"
 MDNS_UNIT = REPO / "systemd" / "strih-tally-mdns.service"
 USER = "operator1"
-LEAKY = ("STRIH_LX_IP", "STRIH_LX_HOST", "STRIH_LX_DANTESYNC_ROLE", "STRIH_BOXES_DIR", "OBS_FLEET")
+LEAKY = ("STRIH_LX_IP", "STRIH_LX_HOST", "STRIH_LX_DANTESYNC_ROLE", "STRIH_BOXES_DIR", "OBS_FLEET",
+         "CAMBOX_TALLY_WIFI_SSID", "CAMBOX_TALLY_WIFI_PASSWORD", "CAMBOX_TALLY_WIFI_OTA", "TALLY_FIRMWARE_DIR")
 
 _FAKE_DPKG = """#!/bin/bash
 pkg="${@: -1}"
@@ -116,6 +119,9 @@ class Box:
         self.units = tmp_path / "units"
         self.units.mkdir()
         self.default = tmp_path / "default" / "strih-tally"
+        self.fwroot = tmp_path / "fwroot"                 # issue 1578 v3: firmware dir + conf prefix
+        self.artifact = _artifact(tmp_path / "artifact", ver=REPO.joinpath("tally/esp/FIRMWARE_VERSION").read_text().strip())
+        self.extra = {}
         self.server = None
         self.state_url = "http://127.0.0.1:%d/state" % _closed_port()
 
@@ -145,7 +151,11 @@ class Box:
             "STRIH_TALLY_RESOLVE_CMD": "%s -4 -n atemrpi.local" % self.resolver,
             "STRIH_TALLY_OBS_PROGRAM_CMD": str(self.obs_reader),
             "STRIH_TALLY_RETRY_SLEEP": "0",
+            "STRIH_TALLY_FW_ROOT": str(self.fwroot),
+            "STRIH_TALLY_FW_OWNER": __import__("pwd").getpwuid(os.getuid()).pw_name,
+            "TALLY_FIRMWARE_DIR": str(self.artifact),
         })
+        e.update(self.extra)
         return e
 
     def run(self, func, *args, box="strih-snv", repo=REPO):
@@ -189,7 +199,9 @@ def _healthy(box):
     assert box.install().returncode == 0
     box.serve_state({"pgm": 3, "pvw": 5, "program_scene": "Cam 3", "preview_scene": "Cam 5",
                      "studio_mode": True, "obs_connected": True, "camera_inputs": 7,
-                     "tallies": ["10.77.9.50 ESP-3"]})
+                     "tallies": ["10.77.9.50 ESP-3"],
+                     "lights": [{"name": "ESP-3", "ip": "10.77.9.50", "id": 3, "src": "dip", "fw": 3}],
+                     "duplicate_ids": {}})
     (box.state / "resolve").write_text("atemrpi.local\t10.77.9.202\n")
     (box.state / "obs-program").write_text("Cam 3\n")
 
@@ -298,14 +310,14 @@ def test_a_python_that_cannot_import_websockets_fails_before_any_write(box):
 
 # --- verify-strih item 42 -----------------------------------------------------------------------------
 
-def test_a_healthy_box_grades_four_ok_rows(box):
+def test_a_healthy_box_grades_six_ok_rows(box):
     _healthy(box)
     rows = box.rows()
-    assert [r[0] for r in rows] == ["OK", "OK", "OK", "OK"], rows
-    text = "\n".join(r[1] for r in rows)
-    for tag in ("(tally-units)", "(tally-port)", "(tally-mdns)", "(tally-obs)"):
-        assert tag in text
-    assert box.run("strih_tally_row_count").stdout == "4"
+    assert [r[0] for r in rows] == ["OK"] * 6, rows
+    assert [r[1].split(")")[0] + ")" for r in rows] == [
+        "(tally-units)", "(tally-port)", "(tally-mdns)", "(tally-firmware)", "(tally-lights)", "(tally-obs)"]
+    assert "ESP-3 id=3 fw=3 dip" in rows[4][1]
+    assert box.run("strih_tally_row_count").stdout == "6"
 
 
 def test_units_not_running_or_drifted_files_fail(box):
@@ -338,7 +350,8 @@ def test_an_unreachable_state_endpoint_fails_the_port_and_obs_rows(box):
     box.state_url = "http://127.0.0.1:%d/state" % _closed_port()
     rows = box.rows()
     assert rows[1][0] == "FAIL" and "(tally-port)" in rows[1][1] and "does not answer" in rows[1][1]
-    assert rows[3][0] == "FAIL" and "(tally-obs)" in rows[3][1]
+    assert rows[4][0] == "FAIL" and "(tally-lights)" in rows[4][1]
+    assert rows[5][0] == "FAIL" and "(tally-obs)" in rows[5][1]
 
 
 def test_obs_not_connected_fails_the_port_row(box):
@@ -353,7 +366,7 @@ def test_obs_not_connected_fails_the_port_row(box):
 def test_a_program_scene_that_differs_from_obs_fails(box):
     _healthy(box)
     (box.state / "obs-program").write_text("Cam 4\n")
-    row = box.rows()[3]
+    row = box.rows()[5]
     assert row[0] == "FAIL" and "Cam 3" in row[1] and "Cam 4" in row[1]
 
 
@@ -365,7 +378,7 @@ def test_the_report_prints_every_row_through_ok_note_bad(box):
     r = subprocess.run(["bash", "-c", script, "h", str(SESSION), str(FACTS), str(LIB), str(REPO), USER],
                        capture_output=True, text=True, env=box.env(), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert [ln.split()[0] for ln in r.stdout.splitlines()] == ["PASS"] * 4
+    assert [ln.split()[0] for ln in r.stdout.splitlines()] == ["PASS"] * 6
 
 
 # --- the role gate + the wiring ----------------------------------------------------------------------
@@ -411,3 +424,67 @@ def test_a_service_with_no_mapped_camera_fails_the_port_row(box):
                      "studio_mode": True, "obs_connected": True, "camera_inputs": 0, "tallies": []})
     row = box.rows()[1]
     assert row[0] == "FAIL" and "(tally-port)" in row[1] and "no camera" in row[1], row
+
+
+# --- issue 1578 v3: the tally firmware + the OTA credential + the light list ---------------------------
+
+def test_install_writes_the_ota_credential_and_the_firmware(box):
+    box.extra = {"CAMBOX_TALLY_WIFI_OTA": "ota-pw-of-the-test"}
+    r = box.install()
+    assert r.returncode == 0, r.stderr
+    conf = box.fwroot / "etc/camera-box/tally-wifi.conf"
+    assert conf.read_text() == "OTA=ota-pw-of-the-test\n" and oct(conf.stat().st_mode & 0o777) == "0o600"
+    assert (box.fwroot / "usr/local/lib/camera-box/tally/flasher/espota.py").is_file()
+    assert "ota-pw-of-the-test" not in r.stdout + r.stderr
+    unit = (box.units / "strih-tally.service").read_text()
+    assert "LoadCredential=tally-wifi:/etc/camera-box/tally-wifi.conf" in unit
+
+
+def test_a_changed_ota_password_restarts_the_running_service(box):
+    assert box.install().returncode == 0
+    box.reset_calls()
+    box.extra = {"CAMBOX_TALLY_WIFI_OTA": "new"}
+    r = box.install()
+    assert r.returncode == 0, r.stderr
+    assert any("try-restart strih-tally.service" in c for c in box.calls()), box.calls()
+    box.reset_calls()
+    assert box.install().returncode == 0               # the same value again: no restart
+    assert not any("try-restart" in c for c in box.calls()), box.calls()
+
+
+def test_no_artifact_is_a_warning_and_the_firmware_row_fails(box):
+    box.extra = {"TALLY_FIRMWARE_DIR": str(box.tmp / "nothing-here")}
+    (box.tmp / "nothing-here").mkdir()
+    r = box.install()
+    assert r.returncode == 0, r.stderr
+    assert "WARNING: no tally-firmware artifact" in r.stdout
+    assert (box.fwroot / "etc/camera-box/tally-wifi.conf").is_file()   # the credential exists anyway
+    _healthy(box)
+    row = box.rows()[3]
+    assert row[0] == "FAIL" and "(tally-firmware)" in row[1] and "no tally firmware" in row[1], row
+
+
+def test_an_older_installed_firmware_fails_the_firmware_row(box):
+    _healthy(box)
+    (box.fwroot / "usr/local/lib/camera-box/tally/FIRMWARE_VERSION").write_text("1\n")
+    row = box.rows()[3]
+    assert row[0] == "FAIL" and "v1 installed" in row[1], row
+
+
+def test_two_lights_with_one_id_fail_the_lights_row(box):
+    _healthy(box)
+    box.close()
+    box.serve_state({"pgm": 3, "pvw": 5, "program_scene": "Cam 3", "preview_scene": "Cam 5",
+                     "studio_mode": True, "obs_connected": True, "camera_inputs": 7, "tallies": [],
+                     "lights": [], "duplicate_ids": {"3": ["ESP-A-3 (10.0.0.1)", "ESP-B-3 (10.0.0.2)"]}})
+    row = box.rows()[4]
+    assert row[0] == "FAIL" and "id 3 on ESP-A-3 (10.0.0.1), ESP-B-3 (10.0.0.2)" in row[1], row
+
+
+def test_a_service_without_the_light_list_fails_the_lights_row(box):
+    _healthy(box)
+    box.close()
+    box.serve_state({"pgm": 3, "pvw": 5, "program_scene": "Cam 3", "preview_scene": "Cam 5",
+                     "studio_mode": True, "obs_connected": True, "camera_inputs": 7, "tallies": []})
+    row = box.rows()[4]
+    assert row[0] == "FAIL" and "predates issue 1578" in row[1], row
