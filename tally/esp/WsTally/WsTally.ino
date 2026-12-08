@@ -20,10 +20,31 @@
  #include <avr/power.h> // Required for 16 MHz Adafruit Trinket
 #endif
 
-// define the number of bytes you want to access
-#define EEPROM_SIZE 1
+// issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
+// every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
+#define FW_VERSION 2
 
+// EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password.
+// A firmware update over USB writes only the app region, so all of it survives the update.
+#define EEPROM_SIZE 100
+#define EE_LUMI 0
+#define EE_WIFI_MAGIC 1
+#define EE_SSID 2
+#define EE_SSID_MAX 32
+#define EE_PASS 35
+#define EE_PASS_MAX 64
+#define WIFI_MAGIC 0xA5
+
+// issue 1578: no secret in the firmware. The WiFi comes from EEPROM (a "SET-WIFI" line on USB, sent
+// by the cambox from its root-only config); a local dev build may still compile one in as the default.
+#if __has_include("secrets.h")
 #include "secrets.h"
+#else
+#define WIFI_SSID ""
+#define WIFI_PASS ""
+#endif
+char wifi_ssid[EE_SSID_MAX + 1] = "";
+char wifi_pass[EE_PASS_MAX + 1] = "";
 
 // issue 1578: ONE firmware for both venues. tally.lan is the venue's strih on both routers
 // (SNV -> strih-snv, PP -> strih-pp), unicast DNS, no mDNS needed.
@@ -38,7 +59,7 @@
 // one per line, plus "PING" at least every 2 s. USB is the active source while a line arrived within
 // USB_TIMEOUT_MS; then WebSocket frames are ignored. Silent USB = the light follows the WebSocket.
 #define USB_TIMEOUT_MS 5000
-#define USB_LINE_MAX 64
+#define USB_LINE_MAX 128 // a SET-WIFI line carries the SSID + password
 char usb_line[USB_LINE_MAX + 1];
 size_t usb_len = 0;
 bool usb_seen = false;
@@ -126,6 +147,42 @@ bool usbActive(unsigned long now) {
 
 void parseMessage( uint8_t * payload );
 
+// issue 1578: the WiFi in use: EEPROM when stored there, else the compiled-in default (dev builds).
+void loadWifi() {
+  if (EEPROM.read(EE_WIFI_MAGIC) == WIFI_MAGIC) {
+    for (int i = 0; i < EE_SSID_MAX; i++) wifi_ssid[i] = (char)EEPROM.read(EE_SSID + i);
+    for (int i = 0; i < EE_PASS_MAX; i++) wifi_pass[i] = (char)EEPROM.read(EE_PASS + i);
+    wifi_ssid[EE_SSID_MAX] = 0;
+    wifi_pass[EE_PASS_MAX] = 0;
+  } else {
+    strncpy(wifi_ssid, WIFI_SSID, EE_SSID_MAX);
+    strncpy(wifi_pass, WIFI_PASS, EE_PASS_MAX);
+  }
+}
+
+void reportVersion() {
+  USE_SERIAL.printf("VERSION %d wifi=%s id=%d\n", FW_VERSION, wifi_ssid[0] ? "set" : "none", tally_id);
+}
+
+// "SET-WIFI <ssid>\t<password>" (USB only, never from the WebSocket): store it and join it now.
+void setWifi(const char *arg) {
+  const char *tab = strchr(arg, '\t');
+  size_t sl = tab ? (size_t)(tab - arg) : 0;
+  size_t pl = tab ? strlen(tab + 1) : 0;
+  if (!tab || sl == 0 || sl > EE_SSID_MAX || pl > EE_PASS_MAX) {
+    USE_SERIAL.printf("WIFI-SET refused (want SET-WIFI <ssid>TAB<password>, ssid 1-%d, password 0-%d)\n", EE_SSID_MAX, EE_PASS_MAX);
+    return;
+  }
+  for (int i = 0; i < EE_SSID_MAX; i++) EEPROM.write(EE_SSID + i, i < (int)sl ? arg[i] : 0);
+  for (int i = 0; i < EE_PASS_MAX; i++) EEPROM.write(EE_PASS + i, i < (int)pl ? tab[1 + i] : 0);
+  EEPROM.write(EE_WIFI_MAGIC, WIFI_MAGIC);
+  EEPROM.commit();
+  loadWifi();
+  USE_SERIAL.printf("WIFI-SET ok ssid=%s\n", wifi_ssid);
+  WiFi.disconnect();
+  WiFi.begin(wifi_ssid, wifi_pass);
+}
+
 // issue 1578: read the USB serial lines; a complete line is a frame (or PING)
 void readUsb(unsigned long now) {
   while (USE_SERIAL.available() > 0) {
@@ -137,7 +194,12 @@ void readUsb(unsigned long now) {
       if (usb_len > 0) {
         usb_seen = true;
         usb_last = now;
-        if (strcmp(usb_line, "PING") != 0) {
+        if (strcmp(usb_line, "VERSION?") == 0) {
+          reportVersion();
+        } else if (strncmp(usb_line, "SET-WIFI ", 9) == 0) {
+          USE_SERIAL.printf("[usb] SET-WIFI (password not logged)\n");
+          setWifi(usb_line + 9);
+        } else if (strcmp(usb_line, "PING") != 0) {
           USE_SERIAL.printf("[usb] %s\n", usb_line);
           parseMessage((uint8_t *)usb_line);
         }
@@ -265,7 +327,7 @@ void parseMessage( uint8_t * payload ){
       USE_SERIAL.println(luminance);
       pixels.setBrightness(luminance);
       pixels.show(); // light up
-      EEPROM.write(0, luminance);
+      EEPROM.write(EE_LUMI, luminance);
       EEPROM.commit();
   }
   
@@ -280,9 +342,10 @@ void setup() {
   EEPROM.begin(EEPROM_SIZE);
 
   // read the last LED state from flash memory
-  if( EEPROM.read(0) > 5 ){
-    luminance = EEPROM.read(0);
+  if( EEPROM.read(EE_LUMI) > 5 ){
+    luminance = EEPROM.read(EE_LUMI);
   }
+  loadWifi();
 
   doSignal(white,0,1); //power on
 
@@ -328,6 +391,7 @@ void setup() {
   }
 
     USE_SERIAL.print( "TALLY ID: " ); USE_SERIAL.println( tally_id );
+    reportVersion();
     //strcpy(watch_id, id.c_str());
 
     WiFi.persistent(false); // issue 1578: never write the credentials to flash on every boot
@@ -347,7 +411,7 @@ void setup() {
     //Get Current Hostname
     USE_SERIAL.printf("New hostname: %s\n", WiFi.hostname().c_str());
 
-	WiFi.begin(WIFI_SSID, WIFI_PASS);
+	if (wifi_ssid[0]) WiFi.begin(wifi_ssid, wifi_pass); // none stored: USB only until SET-WIFI
 
 	//WiFi.disconnect();
 	// issue 1578: no blocking wait for WiFi: a light on USB works without it; loop() shows blue
