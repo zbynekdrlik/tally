@@ -20,7 +20,9 @@ def test_firmware_reads_credentials_from_secrets_h():
     s = INO.read_text()
     assert '#include "secrets.h"' in s
     assert re.search(r'^\s*#define\s+(SSID|PASS)\s+"', s, re.M) is None
-    assert "WiFi.begin(WIFI_SSID, WIFI_PASS);" in s
+    # issue 1578 v2: the WiFi comes from EEPROM (SET-WIFI over USB); secrets.h is only a dev default
+    assert "strncpy(wifi_ssid, WIFI_SSID, EE_SSID_MAX);" in s
+    assert "WiFi.begin(wifi_ssid, wifi_pass);" in s
 
 
 def test_secrets_h_is_ignored_and_the_example_is_not():
