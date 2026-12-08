@@ -5,6 +5,8 @@
 # This service joins the venue's strih-tally relay (tally.lan:9240) as <hostname>-usb and forwards
 # each frame, plus PING every second. Relay down or service stopped = no PING = the light falls back
 # to its WiFi on its own. No light plugged in = the service waits quietly and picks it up later.
+# v3: it also asks the light VERSION? and flashes an older one from /usr/local/lib/camera-box/tally
+# (only while this camera is gray), and sets its WiFi / OTA password / camera id over USB.
 # Housekeeping cores only (CPU 3 is camera-box's isolated core). Installed + ENABLED by
 # setup-device.sh, never started by it; verify-device.sh (be) grades it after the reboot.
 Description=camera-box: tally light over USB, WiFi fallback (issue 1578)
@@ -20,6 +22,8 @@ Restart=always
 RestartSec=5
 DynamicUser=yes
 SupplementaryGroups=dialout
+# v3: SSID / PASSWORD / OTA for SET-WIFI / SET-OTA (root 0600; setup-device always writes the file)
+LoadCredential=tally-wifi:/etc/camera-box/tally-wifi.conf
 CPUAffinity=0 1 2
 Nice=10
 
