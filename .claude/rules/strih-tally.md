@@ -161,3 +161,19 @@ git, a ticket, a test or a log. Build steps: `tally/esp/README.md`.
 ## Router entry (moved from CLAUDE.md, issue 1552)
 
 - strih-tally camera tally lights (issue 1417: the ESP8266 tallies show the strih OBS program red / preview green; `scripts/strih_tally.py` = the WsTally-protocol relay on :9240 + an obs-websocket client + `GET /state`, the pure scene -> camera rule `scripts/strih_tally_decision.py` (exactly ONE distinct camera by its NDI source name `CAM<n> (...)`, nested scenes + groups, enabled items only), TALLY-PVW before TALLY-PGM, a 10 s resend, gray after 10 s without OBS; `atemrpi.local` announced by `strih-tally-mdns.service`; setup-strih step 16f / verify-strih item 42 via `scripts/lib/strih-tally.sh`, strih role only; the unchanged firmware in `tally/esp/` with its WiFi credentials in a git-ignored `secrets.h`) -> `.claude/rules/strih-tally.md` (auto-loads on its `paths:`)
+
+## Light on the cambox USB: USB first, WiFi fallback (issue 1578, owner 8.12.2026)
+
+- A light plugged into its cambox's USB is driven over USB; its own WiFi WebSocket is only the
+  fallback. Hand cameras without a cambox (Teradek) stay on WiFi.
+- Firmware (`tally/esp/WsTally`): a text line on Serial within 5 s makes USB the active source and
+  WebSocket frames are ignored (`[WSc] ignored (USB is the active source)`); 5 s without a line
+  (`[src] wifi`) falls back. `PING` lines keep USB active without changing the light.
+- Cambox side: `scripts/cambox_tally.py` (stdlib, installed as `/usr/local/sbin/cambox-tally`,
+  `systemd/cambox-tally.service`, cores 0-2) joins the relay as `<hostname>-usb`, forwards
+  `TALLY-*`/`SET-LUMINANCE` lines to the CH340 tty (USB id 1a86) and sends `PING` every second
+  while the relay is up. Relay or service down = no PING = WiFi takes over by itself.
+- `setup-device.sh` [tally-usb] installs + enables it (`scripts/lib/cambox-tally.sh`);
+  `verify-device.sh (be)` grades copy sha, enabled, active. No light plugged in = it waits quietly.
+- Flash a light from dev1: build with arduino-cli (esp8266 core 3.1.2), write `secrets.h` through
+  `airuleset.py secret exec` (never by hand), `esptool.py write_flash 0x0 <bin>` at 230400.

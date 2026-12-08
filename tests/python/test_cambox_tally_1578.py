@@ -57,3 +57,63 @@ def test_an_oversized_frame_is_refused_not_buffered_forever():
         ct.ws_parse(bytes([0x81, 126]) + struct.pack(">H", ct.FRAME_MAX + 1))
     with pytest.raises(ValueError):
         ct.ws_parse(bytes([0x81, 127]) + b"\0" * 8)
+
+
+# --- install + verify wiring (scripts/lib/cambox-tally.sh) -------------------------------------
+import subprocess
+
+REPO = SCRIPT.parent.parent
+LIB = REPO / "scripts" / "lib" / "cambox-tally.sh"
+UNIT = REPO / "systemd" / "cambox-tally.service"
+
+
+def _verdict(block, want="a" * 64):
+    r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; cambox_tally_verdict "$2" "$3"',
+                        "h", str(LIB), block, want], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_verdict_ok_only_for_the_same_copy_enabled_and_running():
+    good = "SHA " + "a" * 64 + "\nENABLED enabled\nACTIVE active"
+    assert _verdict(good) == "ok"
+    assert "not installed" in _verdict("SHA none\nENABLED none\nACTIVE none")
+    assert "differs" in _verdict(good, want="b" * 64)
+    assert "is-enabled='disabled'" in _verdict(good.replace("ENABLED enabled", "ENABLED disabled"))
+    assert "is-active='failed'" in _verdict(good.replace("ACTIVE active", "ACTIVE failed"))
+    assert "not installed" in _verdict("")
+
+
+def test_gather_snippet_reads_the_box_through_its_tools(tmp_path):
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "systemctl").write_text('#!/bin/sh\n[ "$1" = is-enabled ] && echo enabled && exit 0\necho active\n')
+    (stub / "sha256sum").write_text('#!/bin/sh\necho "cafe  $1"\n')
+    for f in stub.iterdir():
+        f.chmod(0o755)
+    snippet = subprocess.run(["bash", "-c", '. "$1"; cambox_tally_gather_snippet', "h", str(LIB)],
+                             capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["bash", "-c", snippet], capture_output=True, text=True, check=True,
+                         env={"PATH": f"{stub}:/usr/bin:/bin"}).stdout
+    assert out.split("\n")[:3] == ["SHA cafe", "ENABLED enabled", "ACTIVE active"]
+
+
+def test_unit_runs_the_installed_copy_off_the_capture_core():
+    unit = UNIT.read_text()
+    lib = LIB.read_text()
+    assert 'CAMBOX_TALLY_BIN_PATH="/usr/local/sbin/cambox-tally"' in lib
+    assert "ExecStart=/usr/bin/python3 /usr/local/sbin/cambox-tally --name %l-usb" in unit
+    affinity = [l for l in unit.splitlines() if l.startswith("CPUAffinity=")]
+    assert affinity == ["CPUAffinity=0 1 2"]  # never core 3, camera-box's isolated capture core
+    assert "SupplementaryGroups=dialout" in unit and "Restart=always" in unit
+
+
+def test_setup_installs_it_before_the_read_only_flip_and_verify_grades_it_before_q():
+    setup = (REPO / "scripts" / "setup-device.sh").read_text()
+    verify = (REPO / "scripts" / "verify-device.sh").read_text()
+    assert setup.count('. "$HERE/lib/cambox-tally.sh"') == 1
+    call = setup.find('cambox_tally_install "$HERE" || fail')
+    assert 0 <= call < setup.find("# STEP 18")
+    assert verify.count('. "$HERE/lib/cambox-tally.sh"') == 1
+    be = verify.find('TALLY_VERDICT="$(cambox_tally_verdict')
+    assert 0 <= be < verify.find("# (q) .bak cruft drift")

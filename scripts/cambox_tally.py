@@ -174,13 +174,17 @@ def run(args):
     fd = None
     dev = None
     last_ping = 0.0
+    missing_logged = False
     while True:
         if fd is None:
             dev = args.device or find_light(args.glob)
             if dev is None:
-                LOG.info("no tally light on USB (%s); retry in %.0f s", args.glob, RETRY_S * 5)
+                if not missing_logged:  # one line per state change, never one per retry
+                    LOG.info("no tally light on USB (%s); checking every %.0f s", args.glob, RETRY_S * 5)
+                    missing_logged = True
                 time.sleep(RETRY_S * 5)
                 continue
+            missing_logged = False
             try:
                 fd = open_serial(dev)
                 LOG.info("tally light on %s", dev)
