@@ -102,3 +102,54 @@ def with_me2_aliases(texts):
         if sep and cmd in ME2_ALIASES:
             out.append(f"{ME2_ALIASES[cmd]} {arg}")
     return out
+
+
+# --- the rig-service status (issue 1579, dcontroller#202, airuleset rules/av-rig-services.md) ----------
+
+FLAP_WINDOW_S = 600.0   # a lamp's connects counted over the last 10 min
+FLAP_WARN = 3           # this many connects in the window = the lamp keeps losing its WebSocket (issue 1578)
+
+
+def lamp_id(join_name):
+    """The camera number of a lamp: the `-<n>` suffix of its JOIN name (DIP switch id), else None."""
+    head, sep, tail = (join_name or "").rpartition("-")
+    if not sep or not head or not tail.isdigit() or int(tail) < 1:
+        return None
+    return int(tail)
+
+
+def _lamp_link(lamp, obs_connected, pgm, pvw, program_scene, preview_scene, now):
+    n = lamp_id(lamp["name"])
+    problems = []
+    if n is None:
+        problems.append(f"{lamp['name']} ({lamp['ip']}): no camera number in its JOIN name, it lights nothing")
+    recent = [t for t in lamp.get("joins", ()) if now - t <= FLAP_WINDOW_S]
+    if len(recent) >= FLAP_WARN:
+        problems.append(f"{lamp['name']} ({lamp['ip']}): {len(recent)} connects in the last 10 min "
+                        "(the lamp keeps losing its WebSocket)")
+    if not obs_connected or n is None:
+        detail = "off"
+    elif n == pgm:
+        detail = f"program · {program_scene}"
+    elif n == pvw:
+        detail = f"preview · {preview_scene}"
+    else:
+        detail = "off"
+    return {"id": lamp["name"], "to": f"cam{n}" if n is not None else None, "kind": "tally",
+            "direction": "down", "health": "warn" if problems else "ok", "problems": problems,
+            "detail": detail, "ip": lamp["ip"]}
+
+
+def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, preview_scene, lamps, now):
+    """The `/api/status` body: the service's own health judgement + one tally link per connected lamp."""
+    links = [_lamp_link(lp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
+             for lp in sorted(lamps, key=lambda x: x["name"])]
+    problems = []
+    if not obs_connected:
+        problems.append("the strih OBS is not connected: every lamp shows gray")
+    for link in links:
+        problems += link["problems"]
+    health = "bad" if not obs_connected else ("warn" if problems else "ok")
+    return {"app": app, "version": version, "run_id": run_id, "health": health, "problems": problems,
+            "pgm": pgm, "pvw": pvw, "program_scene": program_scene, "preview_scene": preview_scene,
+            "obs_connected": obs_connected, "links": links}

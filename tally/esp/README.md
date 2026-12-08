@@ -1,20 +1,39 @@
 # Camera tally light firmware (ESP8266) — issue 1417
 
 `WsTally/WsTally.ino` is the firmware of the camera tally lights: an ESP8266 (Wemos D1 style) with a
-7-pixel NeoPixel ring. It is the owner's WsTally firmware, unchanged except that the venue WiFi
-credentials moved into a git-ignored `secrets.h`.
+7-pixel NeoPixel ring. It is the owner's WsTally firmware with the venue WiFi credentials in a git-ignored `secrets.h`;
+since issue 1578 it is the ONE firmware of every light at both venues.
 
 - **Tally id = camera number.** The four DIP switches (pins 16 / 14 / 12 / 13) are read at power-on
   and ADDED as 1 / 2 / 3 / 4; the light blinks red that many times. Set them to the camera the
   light sits on.
-- The firmware connects to `atemrpi.local:9240`, path `/`, as a WebSocket client (reconnect every
+- The firmware connects to `tally.lan:9240` (issue 1578; both venue routers resolve it to the venue's
+  strih: SNV strih-snv, PP strih-pp), path `/`, as a WebSocket client (reconnect every
   5 s, heartbeat 15 s / 3 s / 2 misses). Both the name and the port are hard-coded: the server side
   announces exactly that name.
 - **The server is `strih-tally`** on each Linux strih box (strih-snv, strih-pp): a relay on :9240
   plus a client of the strih OBS, which sends the program/preview camera. See
   `.claude/rules/strih-tally.md` and `scripts/strih_tally.py`.
 
-## Build
+## Build + flash (issue 1578: from dev1, the light on a dev1 USB port)
+
+The lights are Wemos D1 mini boards with a CH340 USB serial chip (`/dev/ttyUSB*`). From dev1:
+
+1. arduino-cli with the esp8266 core 3.1.2 (board URL
+   `https://arduino.esp8266.com/stable/package_esp8266com_index.json`) and the libraries
+   `WebSockets` + `Adafruit NeoPixel`.
+2. The rig WiFi SSID and password come from the dev1 secret store through `airuleset.py secret exec`,
+   written into the `secrets.h` of a 0700 scratch copy of the sketch and deleted after the compile:
+   never into the repo, a log or a ticket.
+3. `arduino-cli compile --fqbn esp8266:esp8266:d1_mini`, then the core's
+   `tools/esptool/esptool.py --port /dev/ttyUSBn --baud 230400 write_flash 0x0 WsTally.ino.bin`
+   (with `PYTHONPATH=<core>/tools/pyserial`; 460800 corrupted a read on one light).
+4. Back up a light before its first flash: `read_flash 0 0x400000` (the 7.12.2026 backups of the
+   cam1 and cam7 lights are in `~/.claude/work-products/tally-1578/` on dev1).
+5. The log is on the USB port at 115200: `[link]` every 10 s (WiFi state, RSSI, channel, WebSocket,
+   tally id, pgm/pvw), `[WSc] Connected/Disconnected` with RSSI, a line per heartbeat pong.
+
+### Arduino IDE (alternative)
 
 1. Arduino IDE with the ESP8266 board core (Boards Manager: "esp8266 by ESP8266 Community").
 2. Libraries: **WebSockets** by Markus Sattler (`WebSocketsClient.h`) and **Adafruit NeoPixel**.
@@ -36,11 +55,3 @@ credentials moved into a git-ignored `secrets.h`.
 Colour after PGM/PVW: red when program == id, else green when preview == id, else gray (one LED).
 Status blinks: blue = no WiFi, orange = no WebSocket. The server sends `TALLY-PVW` before
 `TALLY-PGM`, because the firmware stores the old program camera on every `TALLY-PGM`.
-
-## The PP light build (`TallyPP/TallyPP.ino`)
-
-The source of the firmware the Poprad lights run, as the owner supplied it on 30.10.2026, unchanged
-(the WiFi `SSID` / `PASS` are empty in git; fill them locally before a build, never commit them).
-It differs from `WsTally` in two places: it dials `tally.lan:9240` instead of `atemrpi.local`, and the
-WiFi values sit in `#define SSID` / `PASS` instead of `secrets.h`. Its parser reads `TALLY-PVW` /
-`TALLY-PGM` (the `...2` 2ME twins the relay also sends since 14.10.2026 are ignored by this build).

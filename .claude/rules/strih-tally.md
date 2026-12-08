@@ -25,11 +25,11 @@ tallies ran nowhere. Spec: `docs/superpowers/specs/2026-10-12-strih-tally-design
 | `systemd/strih-tally.service.in` | system unit, `User=@USER@` filled with the operator at install |
 | `systemd/strih-tally-mdns.service` | `avahi-publish -a -R atemrpi.local ${STRIH_TALLY_IP}` from `/etc/default/strih-tally` |
 | `scripts/lib/strih-tally.sh` | setup-strih step 16f (install) + verify-strih item 42 (4 grade rows) |
-| `tally/esp/WsTally/WsTally.ino` | the firmware, unchanged except the WiFi credentials (below) |
+| `tally/esp/WsTally/WsTally.ino` | the ONE firmware of every light (issue 1578), WiFi credentials below |
 
 ## The protocol (the firmware's, never change it)
 
-The firmware hard-codes `atemrpi.local`, port `9240`, path `/`, plain-text frames, a command and an
+The firmware hard-codes `tally.lan` (issue 1578; `atemrpi.local` before), port `9240`, path `/`, plain-text frames, a command and an
 optional argument separated by one space.
 
 | Frame | Direction | Meaning |
@@ -89,6 +89,13 @@ optional argument separated by one space.
   camera_inputs = how many inputs map to a camera, tallies = `"<ip> <JOIN name>"`.
 - Logs: every state change (`pgm a->b pvw c->d (program=… preview=…)`), JOIN / LEAVE with the IP, OBS
   connect / disconnect, the gray fallback.
+- **`GET /api/status`** (issue 1579, dcontroller#202, airuleset `rules/av-rig-services.md`): the
+  rig-service contract on the same :9240. `app`, `version` (`sha256:<12 hex>` of the installed
+  strih_tally.py), `run_id`, `health` (bad = OBS gone, warn = a lamp problem), `problems`, pgm/pvw/scenes,
+  and `links` = one `kind: tally`, `direction: down` link per connected lamp: `to` = `cam<n>` (the JOIN
+  name's `-<n>` suffix = the DIP id), `detail` = `program · <scene>` / `preview · <scene>` / `off`,
+  `warn` after 3 connects in 10 min (the issue 1578 drop pattern). Pure builder:
+  `strih_tally_decision.status_json`.
 
 ## Install + grade (strih role only; never stream-pp)
 
@@ -112,6 +119,19 @@ optional argument separated by one space.
 - **setup-strih.sh and verify-strih.sh are at their 1000-line budget.** Step 16f / item 42 are one
   gate + one lib call each; the room came from moving the 16e / 41 comment text into the
   strih-program-audio.sh header and putting their `else` branches on one line.
+
+## The firmware (issue 1578)
+
+- **One sketch, both venues.** Before 7.12.2026 the lights ran builds that were not in the repo: their
+  parsers read `TALLY-PGM1` / `TALLY-PGM2` (so a light reading the ME1 form never saw what the server
+  sends) and one dialled a fixed IP. Read the strings of a light's flash backup to see what it runs
+  (`strings -n 4 <backup.bin> | grep TALLY-`).
+- `tally.lan` = the venue's strih on BOTH routers (SNV -> strih-snv, PP -> strih-pp): unicast DNS, so
+  `strih-tally-mdns` (`atemrpi.local`) only serves lights not yet reflashed.
+- WiFi radio kept awake (`WIFI_NONE_SLEEP`), `persistent(false)`, auto-reconnect; no print in the
+  hot loop (a per-loop UART print blocks and starves the WebSocket).
+- Logs on the USB port (UART0, 115200): `[link]` every 10 s, connect/disconnect with RSSI, pongs.
+- Build + flash from dev1: `tally/esp/README.md`.
 
 ## The firmware credentials
 
