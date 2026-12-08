@@ -1,0 +1,116 @@
+"""issue 1578 v3: SET-ID over USB, the JOIN fields, OTA with an EEPROM password, the update signal."""
+import re
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+INO = REPO / "tally/esp/WsTally/WsTally.ino"
+
+
+def _code():
+    return "\n".join(line.split("//", 1)[0] for line in INO.read_text().splitlines())
+
+
+def _fn(s, sig):
+    start = s.index(sig)
+    while s.index(";", start) < s.index("{", start):  # skip a forward declaration
+        start = s.index(sig, start + 1)
+    depth = 0
+    for i in range(s.index("{", start), len(s)):
+        depth += {"{": 1, "}": -1}.get(s[i], 0)
+        if depth == 0:
+            return s[start:i + 1]
+    raise AssertionError(sig)
+
+
+def test_fw_version_matches_the_version_file():
+    s = _code()
+    v = (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip()
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "3"
+
+
+def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
+    s = _code()
+    assert "#define EE_LUMI 0" in s and "#define EE_WIFI_MAGIC 1" in s
+    assert "#define EE_SSID 2" in s and "#define EE_PASS 35" in s
+    assert "#define EE_OTA_MAGIC 100" in s and "#define EE_OTA 101" in s
+    assert "#define EE_OTA_MAX 64" in s
+    assert "#define EEPROM_SIZE 166" in s  # 101 + 64 + 1
+
+
+def test_set_id_is_usb_only_and_ram_only():
+    s = _code()
+    set_id = _fn(s, "void setId(")
+    assert "EEPROM" not in set_id
+    assert "n < 1 || n > 99" in set_id
+    assert "WiFi.hostname(hostname)" in set_id and "startBlink()" in set_id
+    assert "joinText()" in set_id and "reportVersion()" in set_id
+    # only the USB reader dispatches SET-ID / SET-OTA / UPDATING, never the WebSocket parser
+    parse = _fn(s, "void parseMessage(")
+    for word in ("SET-ID", "SET-OTA", "UPDATING", "SET-WIFI"):
+        assert word not in parse
+    usb = _fn(s, "void readUsb(")
+    assert 'strncmp(usb_line, "SET-ID ", 7) == 0' in usb
+    assert 'strncmp(usb_line, "SET-OTA ", 8) == 0' in usb
+
+
+def test_version_line_and_join_carry_id_source_and_version():
+    s = _code()
+    assert '"VERSION %d wifi=%s id=%d src=%s ota=%s\\n"' in s
+    join = _fn(s, "String joinText(")
+    assert '"JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION)' in join
+    assert 'return id_from_usb ? "usb" : "dip";' in s
+
+
+def test_ota_runs_only_with_a_stored_password():
+    s = _code()
+    start = _fn(s, "void startOta(")
+    assert "if (ota_started || !ota_pass[0]) return;" in start
+    assert start.index("setPassword(ota_pass)") < start.index("ArduinoOTA.begin(false)")
+    assert start.index("setHostname(") < start.index("ArduinoOTA.begin(false)")
+    load = _fn(s, "void loadOta(")
+    assert "OTA_MAGIC" in load
+    set_ota = _fn(s, "void setOta(")
+    assert "pl == 0 || pl > EE_OTA_MAX" in set_ota and "EEPROM.commit()" in set_ota
+    assert set_ota.index("strcmp(arg, ota_pass) == 0") < set_ota.index("EEPROM.write")  # no wear when unchanged
+    loop = _fn(s, "void loop(")
+    assert "startOta();" in loop and "if (ota_started) ArduinoOTA.handle();" in loop
+
+
+def test_the_passwords_are_never_logged():
+    s = _code()
+    assert "[usb] SET-OTA (password not logged)" in s
+    for fn in ("void setOta(", "void setWifi("):
+        body = _fn(s, fn)
+        assert "%s" not in body or "arg" not in body.split("printf", 1)[-1].split(";", 1)[0]
+
+
+def test_updating_shows_violet_and_freezes_the_ring():
+    s = _code()
+    usb = _fn(s, "void readUsb(")
+    i = usb.index('strcmp(usb_line, "UPDATING") == 0')
+    assert "updating = true;" in usb[i:i + 300] and "doSignal(violet);" in usb[i:i + 300]
+    loop = _fn(s, "void loop(")
+    assert "UPDATING_MAX_MS" in loop  # a flash that never came does not leave the light violet
+    assert loop.index("if (updating) return;") < loop.index("blink_steps > 0")
+    start = _fn(s, "void startOta(")
+    assert "onStart" in start and "doSignal(violet)" in start and "onProgress" in start
+
+
+def test_the_id_blink_never_blocks_the_loop():
+    s = _code()
+    setup = _fn(s, "void setup(")
+    assert "startBlink();" in setup
+    assert not re.search(r"for \(int i = 0; i < tally_id;", setup)
+    loop = _fn(s, "void loop(")
+    assert "blink_steps--" in loop
+
+
+def test_set_wifi_skips_an_unchanged_value_and_reports_its_version():
+    """Review 8.12.2026: a repeated SET-WIFI must cost no EEPROM write and no reconnect, and the
+    light says what it stored at once (the cambox re-asks VERSION after every SET-WIFI)."""
+    src = (REPO / "tally/esp/WsTally/WsTally.ino").read_text()
+    body = src[src.index("void setWifi(const char *arg) {"):]
+    body = body[:body.index("\n}\n")]
+    unchanged = body.index("WIFI-SET ok (unchanged)")
+    assert unchanged < body.index("EEPROM.commit()") < body.index("WiFi.begin(")
+    assert body.count("reportVersion();") == 2

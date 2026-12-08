@@ -55,3 +55,55 @@ The lights are Wemos D1 mini boards with a CH340 USB serial chip (`/dev/ttyUSB*`
 Colour after PGM/PVW: red when program == id, else green when preview == id, else gray (one LED).
 Status blinks: blue = no WiFi, orange = no WebSocket. The server sends `TALLY-PVW` before
 `TALLY-PGM`, because the firmware stores the old program camera on every `TALLY-PGM`.
+
+## USB control, WiFi fallback (issue 1578, owner 8.12.2026)
+
+A light plugged into its cambox's USB port is driven over USB; WiFi is only the fallback. The
+wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
+
+- The USB serial port (115200, the same CH340 port as the log) takes the WebSocket's text frames, one per
+  line (`TALLY-PVW n`, `TALLY-PGM n`, `TALLY-TRS`, `TALLY-LOCK 1|0`, `SET-LUMINANCE n`), plus `PING`.
+- USB is the active source while a line arrived within 5 s: WebSocket frames are then ignored and
+  logged as `[WSc] ignored (USB is the active source)`. The sender keeps it alive with `PING` at
+  least every 2 s.
+- 5 s without a USB line: the light follows the WebSocket again. Every switch logs `[src] usb|wifi`,
+  and the 10 s `[link]` line carries `src=`.
+- No blocking wait for WiFi at boot: a light on USB works with no WiFi at all (blue blink only when
+  neither source is live).
+- Proven on the two dev1 USB lights (8.12.2026): `[src] usb` on the first frame, WebSocket frames
+  ignored, `[src] wifi` 5 s after the last line, `[src] usb` again on the next frame.
+
+## Firmware v3: id, versions and updates (issue 1578, owner 8.12.2026)
+
+- **No secret in the binary.** The WiFi and the OTA password live in EEPROM, set over USB only:
+  `SET-WIFI <ssid>\t<password>`, `SET-OTA <password>` (an unchanged value costs no EEPROM write).
+  The CI artifact `tally-firmware` (`build-firmware.sh`: `tally-firmware.bin`, `FIRMWARE_VERSION`,
+  `flasher/` = esptool.py + pyserial + espota.py) is the ONE binary of every light.
+- **USB-only lines:** `VERSION?` -> `VERSION <v> wifi=set|none id=<n> src=usb|dip ota=set|none`;
+  `SET-ID <n>` (the cambox's camera number, RAM only, a change blinks the new id); `UPDATING` (violet
+  "updating, do not unplug" until the flash resets the chip, back to normal after 2 min).
+- **JOIN** carries the fields: `JOIN <host> id=<n> src=usb|dip fw=<v>`; a v1/v2 light sends only the host.
+- **Who updates which light (TEST and EVENT alike, owner 8.12.2026):**
+  - a light on a cambox USB: `cambox-tally` on that cambox flashes it over USB with esptool when its
+    `VERSION` is older than the installed artifact, or when it does not answer `VERSION?` within 8 s
+    (a v1/v2 or broken light: a recovery flash at once). The line `UPDATING` goes out right before
+    esptool;
+  - a WiFi light (`src=dip`) on firmware >= 3: `strih-tally` pushes the artifact with espota (ArduinoOTA,
+    UDP 8266, the light connects back to the strih on TCP 9241); the light shows violet blinking with
+    the progress;
+  - a WiFi light on v1/v2 has no OTA: plug it into any cambox USB once (1 min).
+- **Never started while the light shows program or preview** (red / green): the update waits until
+  the camera is gray, with no hold time. One attempt per light per hour: a failed flash or push is
+  never retried in a tight loop.
+- **Power cut during an OTA update:** ArduinoOTA writes the new image into the FREE half of the flash
+  and checks its MD5 before it marks it; a cut while uploading leaves the old firmware running. Only
+  the few seconds in which the bootloader (eboot) copies the checked image over the old one are
+  risky. Recovery from any half-written light: plug it into any cambox USB for 1 minute (the cambox
+  sees no `VERSION` answer and flashes it at once), or flash it from dev1 as above.
+- Deploy: `setup-device.sh [tally-usb]` / `scripts/cambox-tally-deploy.sh --apply --box camN` (one live
+  cambox) and setup-strih step 16f install the artifact under `/usr/local/lib/camera-box/tally` and the
+  root-0600 `/etc/camera-box/tally-wifi.conf` (SSID= / PASSWORD= / OTA=, from the env
+  `CAMBOX_TALLY_WIFI_*` set through `airuleset.py secret exec`). Proven on the dev1 bench 8.12.2026:
+  v2 -> v3 over USB through `cambox_tally.py --device`, `SET-ID` in `VERSION`, and v3 -> v4 -> v3 over
+  WiFi through `strih_tally.Tally.ota_round` (wait on program, push on gray, `Result: OK`, WiFi + OTA
+  password kept across the update).

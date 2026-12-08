@@ -6,6 +6,11 @@ paths:
   - "systemd/strih-tally*"
   - "tally/**"
   - "tests/python/test_strih_tally_*"
+  - "scripts/cambox_tally.py"
+  - "scripts/cambox-tally-deploy.sh"
+  - "scripts/lib/cambox-tally.sh"
+  - "scripts/lib/tally-firmware.sh"
+  - "tests/python/test_cambox_tally_*"
 ---
 
 # strih-tally: the camera tally lights driven by the strih OBS (issue 1417)
@@ -24,7 +29,7 @@ tallies ran nowhere. Spec: `docs/superpowers/specs/2026-10-12-strih-tally-design
 | `scripts/strih_tally.py` | the service: the :9240 relay + `GET /state`, the obs-websocket client, the resend + gray loops |
 | `systemd/strih-tally.service.in` | system unit, `User=@USER@` filled with the operator at install |
 | `systemd/strih-tally-mdns.service` | `avahi-publish -a -R atemrpi.local ${STRIH_TALLY_IP}` from `/etc/default/strih-tally` |
-| `scripts/lib/strih-tally.sh` | setup-strih step 16f (install) + verify-strih item 42 (4 grade rows) |
+| `scripts/lib/strih-tally.sh` | setup-strih step 16f (install) + verify-strih item 42 (6 grade rows, issue 1578) |
 | `tally/esp/WsTally/WsTally.ino` | the ONE firmware of every light (issue 1578), WiFi credentials below |
 
 ## The protocol (the firmware's, never change it)
@@ -161,3 +166,72 @@ git, a ticket, a test or a log. Build steps: `tally/esp/README.md`.
 ## Router entry (moved from CLAUDE.md, issue 1552)
 
 - strih-tally camera tally lights (issue 1417: the ESP8266 tallies show the strih OBS program red / preview green; `scripts/strih_tally.py` = the WsTally-protocol relay on :9240 + an obs-websocket client + `GET /state`, the pure scene -> camera rule `scripts/strih_tally_decision.py` (exactly ONE distinct camera by its NDI source name `CAM<n> (...)`, nested scenes + groups, enabled items only), TALLY-PVW before TALLY-PGM, a 10 s resend, gray after 10 s without OBS; `atemrpi.local` announced by `strih-tally-mdns.service`; setup-strih step 16f / verify-strih item 42 via `scripts/lib/strih-tally.sh`, strih role only; the unchanged firmware in `tally/esp/` with its WiFi credentials in a git-ignored `secrets.h`) -> `.claude/rules/strih-tally.md` (auto-loads on its `paths:`)
+
+## Light on the cambox USB: USB first, WiFi fallback (issue 1578, owner 8.12.2026)
+
+- A light plugged into its cambox's USB is driven over USB; its own WiFi WebSocket is only the
+  fallback. Hand cameras without a cambox (Teradek) stay on WiFi.
+- Firmware (`tally/esp/WsTally`): a text line on Serial within 5 s makes USB the active source and
+  WebSocket frames are ignored (`[WSc] ignored (USB is the active source)`); 5 s without a line
+  (`[src] wifi`) falls back. `PING` lines keep USB active without changing the light.
+- Cambox side: `scripts/cambox_tally.py` (stdlib, installed as `/usr/local/sbin/cambox-tally`,
+  `systemd/cambox-tally.service`, cores 0-2) joins the relay as `<hostname>-usb`, forwards
+  `TALLY-*`/`SET-LUMINANCE` lines to the CH340 tty (USB id 1a86) and sends `PING` every second
+  while the relay is up. Relay or service down = no PING = WiFi takes over by itself.
+- `setup-device.sh` [tally-usb] installs + enables it (`scripts/lib/cambox-tally.sh`);
+  `verify-device.sh (be)` grades copy sha, enabled, active. No light plugged in = it waits quietly.
+- Flash a light from dev1: build with arduino-cli (esp8266 core 3.1.2), write `secrets.h` through
+  `airuleset.py secret exec` (never by hand), `esptool.py write_flash 0x0 <bin>` at 230400.
+
+## Firmware v3 updates: cambox USB + strih OTA (issue 1578, owner 8.12.2026)
+
+The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The rules the code keeps:
+
+- **No rig-mode / event gate.** Updates run in TEST and EVENT alike: at an event every light is switched
+  on and the old ones must come up by themselves (owner ROZHODNUTÉ 8.12.2026). `strih_tally_decision.ota_verdict`
+  takes no rig mode; a test pins its signature.
+- **Never START a flash/OTA while the light shows PGM (red) or PVW (green).** Wait until gray, no hold
+  time. A light that does not answer `VERSION?` (v1/v2, broken) is flashed at once over USB (recovery).
+- **An UNKNOWN tally state is never gray** (review 8.12.2026): the cambox `Keeper.tally_known` is false
+  until a `TALLY-PGM/PVW` frame arrives after the relay connected and again whenever the relay is lost;
+  the strih skips its OTA round while `state is None` (OBS never read). This holds for a recovery flash
+  too: a v1 light may be showing red over its WiFi while the cambox cannot see the relay.
+- **Accepted window:** a flash started on gray runs to its end (esptool up to `FLASH_TIMEOUT_S`, the OTA
+  up to `OTA_TIMEOUT_S`); if the camera is cut to program meanwhile, that light shows violet, not red,
+  until the flash ends. The cambox does not read the relay during its flash.
+- **The recovery flash takes the first CH340 (USB id 1a86) tty** (`find_light`): a cambox carries only
+  the tally light on a CH340. Another CH340 serial device on a cambox would be flashed after 8 s of
+  silence: give `--device` in the unit then.
+- **SET-WIFI / SET-OTA are followed by a fresh `VERSION?`** (`Keeper.reask`), and the firmware skips an
+  unchanged SET-WIFI (no EEPROM write, no reconnect) and reports VERSION after it: a stored value is never
+  re-sent on a stale `wifi=none`.
+- **Violet = updating, do not unplug:** over USB the cambox sends ONE `UPDATING` line right before
+  esptool; over WiFi the firmware's own OTA handler blinks violet with the progress.
+- **Once per hour per light**, never a tight retry: `FLASH_FAIL_HOLD_S` (cambox, per tty) /
+  `OTA_EVERY_S` (strih, per light IP). A silent light after a flash counts as failed.
+- **Secrets:** `/etc/camera-box/tally-wifi.conf` (root 0600, `tally_fw_conf_write`, env only, never argv)
+  is read by both units through `LoadCredential=tally-wifi:` (the file always exists: a missing source
+  fails the unit). The strih service hands the OTA password to espota on STDIN (`OTA_RUNNER`), never
+  argv or a log; the cambox sends `SET-WIFI`/`SET-OTA` to the light and logs only "(from the credential,
+  not logged)". On dev1 the values come from `~/.secrets/rig-wifi-ssid`, `rig-wifi-password` and the OTA
+  file through `airuleset.py secret exec --file <path> --env NAME -- <script>` (one exec per file).
+
+| Piece | What |
+|---|---|
+| `scripts/lib/tally-firmware.sh` | the artifact dir + conf paths, fetch (`TALLY_FIRMWARE_DIR`, else gh), install, conf write, the grade |
+| `scripts/cambox_tally.py` `Keeper` | `VERSION?`, `SET-ID`, `SET-WIFI`/`SET-OTA`, the USB flash (`flash_reason` / `flash_blocked`) |
+| `scripts/cambox-tally-deploy.sh` | one LIVE cambox: stage over one tar, ONE rw window (`cambox_tally_live_program`), verified ro close, start after it; the secrets in the stdin program text; no rig lease (only cambox-tally restarts) |
+| `scripts/strih_tally.py` | the light list from JOINs (`/state` `lights`, `duplicate_ids`, `firmware`), a DUPLICATE line per change, `ota_loop` (5 s, at most one push per round, bounded by `OTA_TIMEOUT_S`) |
+| `scripts/lib/strih-tally.sh` | step 16f also writes the conf (a changed value restarts the service) and installs the artifact (a fetch failure = WARNING); item 42 grows to 6 rows: `(tally-firmware)`, `(tally-lights)` (FAIL on a duplicate id) |
+
+- **setup-strih runs as root without a gh login:** give the artifact with
+  `sudo --preserve-env=TALLY_FIRMWARE_DIR,CAMBOX_TALLY_WIFI_OTA ./scripts/setup-strih.sh ...` (dev1
+  stages the artifact on the box), else the firmware row stays FAIL until a re-run.
+- **ESP8266 OTA needs the light to reach the strih on TCP 9241** (espota's fixed host port; the strih has
+  no firewall, `strih_dante_leg_nat_problems`). EEPROM (WiFi, OTA password) survives an OTA update; the
+  `SET-ID` id is RAM only, so a light leaving its cambox shows its DIP id again.
+- Tests: `test_strih_tally_lights_1578.py` (parse_join, duplicates, ota_verdict table, the OTA round with
+  a fake espota: wait on pgm/pvw, once per hour, password never in argv/log, a hung push killed),
+  `test_strih_tally_install_1417.py` (the conf, the artifact, the two new rows),
+  `test_cambox_tally_update_1578.py`, `test_cambox_tally_deploy_1578.py` (the live program on the
+  issue-1407 fake ro box).

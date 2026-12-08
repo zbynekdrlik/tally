@@ -10,6 +10,8 @@ Wants=network-online.target
 [Service]
 User=@USER@
 ExecStart=/usr/bin/python3 /usr/local/lib/camera-box/strih_tally.py --port 9240 --obs ws://127.0.0.1:4455
+# issue 1578 v3: OTA= of the root-0600 tally conf, readable by this unit only as $CREDENTIALS_DIRECTORY/tally-wifi
+LoadCredential=tally-wifi:/etc/camera-box/tally-wifi.conf
 Restart=always
 # hardening: the process reads its files and talks over the network / D-Bus only
 NoNewPrivileges=yes
