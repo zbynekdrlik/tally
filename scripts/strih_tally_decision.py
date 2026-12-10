@@ -158,12 +158,24 @@ def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, pr
 # --- issue 1578 v3: the light list, duplicate ids, the OTA update ----------------------------------
 
 OTA_EVERY_S = 3600.0   # one OTA attempt per light per hour, never a tight retry
-_JOIN_FIELD = re.compile(r"^(id|src|fw)=(\S{1,16})$")
+_JOIN_FIELD = re.compile(r"^(id|src|fw|board)=(\S{1,16})$")
+# Where a light's id came from (issue 1587): usb = a cambox's SET-ID this power-on (the cambox drives
+# and updates it), dip = the ESP8266's switches, nvs = the ESP32-S3's stored SET-ID, none = an
+# ESP32-S3 never assigned. Only usb is a cambox's light; the others run on their WiFi.
+ID_SOURCES = ("usb", "dip", "nvs", "none")
+WIFI_SOURCES = ("dip", "nvs", "none")
+# issue 1587: per board, the image pushed over the air and the flasher dir whose espota.py pushes it
+# (the esp32 core's espota authenticates with SHA-256, the esp8266 core's with MD5).
+OTA_IMAGES = {
+    "esp8266": ("tally-firmware.bin", "flasher"),
+    "esp32s3": ("tally-firmware-esp32s3-ota.bin", "flasher/esp32s3"),
+}
 
 
 def parse_join(text):
-    """`JOIN <host> [id=<n>] [src=usb|dip] [fw=<v>]` -> (host, {"id": int, "src": str, "fw": int}).
-    A v1/v2 light sends only the host (fields absent); a field that does not parse is left out."""
+    """`JOIN <host> [id=<n>] [src=usb|dip|nvs|none] [fw=<v>] [board=<b>]` -> (host, {"id": int,
+    "src": str, "fw": int, "board": str}). A v1/v2 light sends only the host, a v3 light no board
+    (fields absent); a field that does not parse is left out."""
     words = text.split()[1:]
     host = words[0] if words else ""
     fields = {}
@@ -173,11 +185,19 @@ def parse_join(text):
             continue
         k, v = m.groups()
         if k in ("id", "fw"):
-            if v.isdigit():
+            if re.fullmatch(r"[0-9]+", v):
                 fields[k] = int(v)
-        elif v in ("usb", "dip"):
+        elif k == "src":
+            if v in ID_SOURCES:
+                fields[k] = v
+        elif re.fullmatch(r"[a-z0-9]+", v):
             fields[k] = v
     return host, fields
+
+
+def light_board(light):
+    """A light's board: its JOIN board=, else esp8266 (every light before firmware v4 is one)."""
+    return light.get("board") or "esp8266"
 
 
 def is_bridge(name):
@@ -198,7 +218,8 @@ def duplicate_ids(lights):
 def ota_verdict(light, target, pgm, pvw, last_try, now):
     """Why a WiFi light is (not) updated over the air now: ("go", why) / ("wait", why) / ("never", why).
 
-    Owner 8.12.2026: only a DIP-sourced light (a USB light is the cambox's job), only firmware >= 3
+    Owner 8.12.2026: only a WiFi light (src dip, or nvs / none on an ESP32-S3: a USB light is the
+    cambox's job) of a board with an OTA image (issue 1587), only firmware >= 3
     (ArduinoOTA came with v3; an older light needs USB once), only when older than the installed
     artifact, never STARTED while the light shows program or preview (red / green), and one attempt
     per light per hour. TEST and EVENT alike."""
@@ -207,8 +228,10 @@ def ota_verdict(light, target, pgm, pvw, last_try, now):
         return "never", "no tally firmware installed on this box"
     if fw is None or fw < 3:
         return "never", "firmware v%s predates OTA: plug it into a cambox USB once" % (fw or "1/2")
-    if light.get("src") != "dip":
+    if light.get("src") not in WIFI_SOURCES:
         return "never", "driven over USB: its cambox updates it"
+    if light_board(light) not in OTA_IMAGES:
+        return "never", "no OTA image for a %s light" % light_board(light)
     if fw >= target:
         return "never", "current (v%d)" % fw
     if light.get("id") in (pgm, pvw) and light.get("id"):

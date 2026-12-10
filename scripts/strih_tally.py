@@ -36,11 +36,13 @@ verify-strih item 42 (scripts/lib/strih-tally.sh).
     `tally` link per connected lamp (to = cam<n>, detail = program/preview/off; warn after 3 connects
     in 10 min).
 
-  * LIGHTS (issue 1578 v3): a v3 light JOINs as `JOIN <host> id=<n> src=usb|dip fw=<v>`
+  * LIGHTS (issue 1578 v3): a v3 light JOINs as `JOIN <host> id=<n> src=usb|dip fw=<v>`, a v4 one
+    adds `board=esp8266|esp32s3` and an ESP32-S3 says src=nvs|none for a stored / no id (issue 1587)
     (strih_tally_decision.parse_join); /state lists every connected light (a `<cambox>-usb` bridge is
-    not one) and the tally ids two lights claim, which are logged on every change. A WiFi (dip)
+    not one) and the tally ids two lights claim, which are logged on every change. A WiFi (not usb)
     light on firmware >= 3 older than the installed artifact (/usr/local/lib/camera-box/tally) is
-    updated over the air with the artifact's espota.py: never STARTED while that camera shows program
+    updated over the air with its board's image and espota.py (strih_tally_decision.OTA_IMAGES: the
+    esp8266 one, or the esp32 core's for an ESP32-S3): never STARTED while that camera shows program
     or preview, one attempt per light per hour, bounded (OTA_TIMEOUT_S), logged; the OTA password
     (OTA= of the systemd credential `tally-wifi`) reaches espota on stdin, never argv. TEST and
     EVENT alike (owner 8.12.2026).
@@ -95,14 +97,23 @@ FIRMWARE_DIR = "/usr/local/lib/camera-box/tally"
 OTA_CHECK_S = 5.0
 OTA_TIMEOUT_S = 150.0
 OTA_HOST_PORT = 9241   # espota's fixed TCP port the light connects back to (one OTA at a time)
-# The OTA child: espota.serve from the artifact's flasher dir, the password read from stdin.
+# The OTA child: espota.serve from the board's flasher dir, the password read from stdin. The esp32
+# core's espota (issue 1587) takes md5_target before the file (False = its SHA-256 authentication),
+# and its serve() reads the module globals TIMEOUT / PROGRESS that only its own main() sets: they get
+# main()'s defaults here (checked against the 3.3.13 espota.py, which died with a NameError without).
 OTA_RUNNER = (
-    "import logging, sys\n"
+    "import inspect, logging, sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
     "import espota\n"
+    "for k, v in (('TIMEOUT', 10), ('PROGRESS', False)):\n"
+    "    if not hasattr(espota, k):\n"
+    "        setattr(espota, k, v)\n"
     "logging.basicConfig(level=logging.INFO, format='%(message)s')\n"
     "pw = sys.stdin.readline().rstrip('\\n')\n"
-    "sys.exit(espota.serve(sys.argv[2], '0.0.0.0', 8266, int(sys.argv[3]), pw, sys.argv[4]))\n"
+    "a = [sys.argv[2], '0.0.0.0', 8266, int(sys.argv[3]), pw]\n"
+    "if 'md5_target' in inspect.signature(espota.serve).parameters:\n"
+    "    a.append(False)\n"
+    "sys.exit(espota.serve(*a, sys.argv[4]))\n"
 )
 
 
@@ -130,6 +141,18 @@ def read_target(fwdir):
     if not (os.path.isfile(binp) and os.path.isfile(os.path.join(fwdir, "flasher", "espota.py"))):
         return None, None
     return ver, binp
+
+
+def ota_image(fwdir, board):
+    """(image, flasher dir) a light of this board is pushed with, or None when the installed artifact
+    lacks either (issue 1587)."""
+    spec = decision.OTA_IMAGES.get(board)
+    if spec is None:
+        return None
+    binp, flasher = os.path.join(fwdir, spec[0]), os.path.join(fwdir, spec[1])
+    if not (os.path.isfile(binp) and os.path.getsize(binp) > 0 and os.path.isfile(os.path.join(flasher, "espota.py"))):
+        return None
+    return binp, flasher
 
 
 class ObsRequestError(RuntimeError):
@@ -324,7 +347,7 @@ class Tally:
                     now = time.monotonic()
                     self.join_times[name] = [t for t in self.join_times.get(name, ())
                                              if now - t <= decision.FLAP_WINDOW_S] + [now]
-                    extra = "".join(f" {k}={fields[k]}" for k in ("id", "src", "fw") if k in fields)
+                    extra = "".join(f" {k}={fields[k]}" for k in ("id", "src", "fw", "board") if k in fields)
                     text = f"JOIN {name}{extra}"
                     LOG.info("JOIN %s%s %s", name, extra, peer)
                     if decision.is_bridge(name):
@@ -333,6 +356,8 @@ class Tally:
                         self.lights[conn] = {"name": name, "ip": peer,
                                              "id": fields.get("id") or decision.lamp_id(name),
                                              "src": fields.get("src"), "fw": fields.get("fw")}
+                        if "board" in fields:  # v4 (issue 1587); a v3 light is an ESP8266
+                            self.lights[conn]["board"] = fields["board"]
                     self._check_duplicates()
                 await self.send_all([text], exclude=conn)
         except Exception as exc:  # noqa: BLE001 -- a broken (or oversized-frame) client is just gone
@@ -524,10 +549,14 @@ class Tally:
         taken for gray."""
         if self.state is None:
             return
-        target, binp = read_target(self.firmware_dir)
+        target = read_target(self.firmware_dir)[0]
         pgm, pvw = self.state
         for lt in sorted(self.lights.values(), key=lambda x: x["ip"]):
             verdict, why = decision.ota_verdict(lt, target, pgm, pvw, self.ota_tried.get(lt["ip"]), now)
+            board = decision.light_board(lt)
+            image = ota_image(self.firmware_dir, board)
+            if verdict == "go" and image is None:
+                verdict, why = "never", f"the installed firmware has no {board} OTA image"
             if verdict == "go" and not self.ota_password:
                 verdict, why = "never", "no OTA password in the tally-wifi credential"
             said = f"{verdict}: {why}"
@@ -536,15 +565,16 @@ class Tally:
             self._ota_said[lt["ip"]] = said
             if verdict == "go":
                 self.ota_tried[lt["ip"]] = now
-                await self.ota_push(lt, binp, target)
+                await self.ota_push(lt, image[0], target, image[1])
                 return
 
-    async def ota_push(self, light, binp, target):
-        """espota.serve in a child, bounded by OTA_TIMEOUT_S; the password on its stdin."""
-        LOG.warning("OTA %s %s: pushing v%s (the light shows violet; it reboots when done)", light["name"],
-                    light["ip"], target)
+    async def ota_push(self, light, binp, target, flasher):
+        """espota.serve (the board's, from `flasher`) in a child, bounded by OTA_TIMEOUT_S; the password
+        on its stdin."""
+        LOG.warning("OTA %s %s: pushing v%s %s (the light shows violet; it reboots when done)", light["name"],
+                    light["ip"], target, os.path.basename(binp))
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", "-c", OTA_RUNNER, os.path.join(self.firmware_dir, "flasher"), light["ip"],
+            sys.executable, "-I", "-c", OTA_RUNNER, flasher, light["ip"],
             str(self.ota_port), binp, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT)
         try:
