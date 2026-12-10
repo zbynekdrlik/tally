@@ -17,6 +17,11 @@ it shows program or preview; TEST and EVENT alike); a light that never answers i
 (recovery); one failed flash per device per hour. `wifi=none` gets SET-WIFI, `ota=none` SET-OTA,
 both from the systemd credential `tally-wifi` (never logged); SET-ID <camera number> after every
 VERSION line and every 10 s.
+
+v4 (issue 1587, owner 10.12.2026): two boards. The old ESP8266 lights sit behind a CH340 (USB id 1a86,
+/dev/ttyUSB*), the new ESP32-S3 8x8 matrix lights on their native USB (Espressif, 303a, /dev/ttyACM*).
+The light's own `board=` in VERSION picks the image; a light that never answers is taken by its USB id.
+Each board has its image and its esptool in the artifact (BOARD_FLASH).
 """
 import argparse
 import base64
@@ -97,20 +102,38 @@ def ws_parse(buf):
     return opcode, payload, buf[pos + n:]
 
 
-def find_light(pattern, sysfs="/sys"):
-    """The light's serial device: the CH340 (USB id 1a86) the firmware runs behind."""
-    for dev in sorted(glob.glob(pattern)):
-        base = os.path.basename(dev)
-        node = os.path.realpath("%s/class/tty/%s/device" % (sysfs, base))
-        for _ in range(4):  # port -> interface -> USB device (idVendor); stop at the first one found
-            node = os.path.dirname(node)
-            try:
-                with open(os.path.join(node, "idVendor")) as f:
-                    if f.read().strip() == "1a86":
-                        return dev
-                    break
-            except FileNotFoundError:
-                continue
+# issue 1587: the USB vendor a light sits behind -> its chip. 1a86 = the CH340 of the Wemos D1 mini
+# (ESP8266); 303a = Espressif's own USB (the ESP32-S3's native USB-Serial/JTAG). A light that answers
+# VERSION names its board itself; this table decides only for a silent light (the recovery flash).
+LIGHT_USB_CHIPS = {"1a86": "esp8266", "303a": "esp32s3"}
+DEFAULT_GLOBS = ("/dev/ttyUSB*", "/dev/ttyACM*")  # CH340 = ttyUSB, native USB (CDC ACM) = ttyACM
+
+
+def usb_vendor(dev, sysfs="/sys"):
+    """idVendor of the USB device a tty sits on, or None."""
+    node = os.path.realpath("%s/class/tty/%s/device" % (sysfs, os.path.basename(dev)))
+    for _ in range(4):  # (port ->) interface -> USB device (idVendor); stop at the first one found
+        node = os.path.dirname(node)
+        try:
+            with open(os.path.join(node, "idVendor")) as f:
+                return f.read().strip()
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def light_chip(dev, sysfs="/sys"):
+    """The chip a tty's USB vendor says (esp8266 / esp32s3), or None for any other device."""
+    return LIGHT_USB_CHIPS.get(usb_vendor(dev, sysfs))
+
+
+def find_light(patterns, sysfs="/sys"):
+    """The light's serial device: the first tty on a CH340 (1a86) or Espressif (303a) USB device.
+    patterns: one glob or a list of them, scanned in order."""
+    for pattern in [patterns] if isinstance(patterns, str) else patterns:
+        for dev in sorted(glob.glob(pattern)):
+            if light_chip(dev, sysfs) is not None:
+                return dev
     return None
 
 
@@ -184,7 +207,9 @@ class Relay:
         return out
 
 
-VERSION_RE = re.compile(r"^VERSION (\d+) wifi=(set|none) id=(\d+)(?: src=(usb|dip))?(?: ota=(set|none))?\s*$")
+# `VERSION <n>` then key=value fields. v2: wifi id; v3: + src ota; v4 (issue 1587): + board. An unknown
+# field is ignored, so a later firmware that adds one is never read as a silent light (a recovery flash).
+VERSION_RE = re.compile(r"^VERSION ([0-9]+)((?: [a-z]+=[^ ]*)*) *$")
 CAM_RE = re.compile(r"^cam(\d+)$", re.I)
 VERSION_ASK_EVERY_S = 2.0
 VERSION_WAIT_S = 8.0       # no VERSION answer by then = a broken / v1 light: recovery flash
@@ -196,12 +221,18 @@ FLASH_BAUD = "230400"
 
 
 def parse_version(line):
-    """The light's `VERSION <n> wifi=.. id=.. [src=..] [ota=..]` answer as a dict, else None."""
+    """The light's `VERSION <n> wifi=.. id=.. [src=..] [ota=..] [board=..]` answer as a dict, else None.
+    src: usb / dip / nvs / none (default dip); board: default esp8266 (every v2 / v3 light is one)."""
     m = VERSION_RE.match(line.strip())
     if not m:
         return None
-    return {"fw": int(m.group(1)), "wifi": m.group(2), "id": int(m.group(3)),
-            "src": m.group(4) or "dip", "ota": m.group(5) or "none"}
+    f = dict(w.split("=", 1) for w in m.group(2).split())
+    if f.get("wifi") not in ("set", "none") or not re.fullmatch(r"[0-9]+", f.get("id", "")):
+        return None
+    board = f.get("board", "")
+    return {"fw": int(m.group(1)), "wifi": f["wifi"], "id": int(f["id"]),
+            "src": f.get("src") or "dip", "ota": "set" if f.get("ota") == "set" else "none",
+            "board": board if re.fullmatch(r"[a-z0-9]{1,16}", board) else "esp8266"}
 
 
 def camera_id(hostname):
@@ -222,6 +253,26 @@ def read_conf(path):
     except OSError:
         return {}
     return out
+
+
+# issue 1587: per board, the image the cambox writes at 0x0 and the esptool it writes it with.
+BOARD_FLASH = {
+    "esp8266": {"image": "tally-firmware.bin", "esptool": ("flasher", "esptool.py")},
+    "esp32s3": {"image": "tally-firmware-esp32s3.bin", "esptool": ("flasher", "esp32s3", "esptool.py")},
+}
+
+
+def board_image(fwdir, board):
+    """The installed USB image for a board (path), or None when the artifact has no image or no
+    esptool for it."""
+    spec = BOARD_FLASH.get(board)
+    if spec is None:
+        return None
+    binp = os.path.join(fwdir, spec["image"])
+    if not (os.path.isfile(binp) and os.path.getsize(binp) > 0
+            and os.path.isfile(os.path.join(fwdir, *spec["esptool"]))):
+        return None
+    return binp
 
 
 def read_target(fwdir):
@@ -248,16 +299,20 @@ class Keeper:
     half-flashed or v1 light) is flashed at once (recovery); one failed flash per device per hour.
     """
 
-    def __init__(self, cam_id, target, conf):
+    def __init__(self, cam_id, target, conf, images=None):
         self.cam_id, self.target, self.conf = cam_id, target, conf
+        self.images = images     # boards the artifact can flash (BOARD_FLASH keys); None = not restricted
+        self.chip = "esp8266"    # what the light's USB vendor says (find_light); its VERSION board wins
         self.pgm = self.pvw = 0
         self.tally_known = False  # a TALLY-PGM/PVW frame arrived since the relay (re)connected
         self.fail_at = {}        # device -> monotonic time of its last failed flash
         self.flash_pending_check = None  # the version a just-finished flash must show (kept over a reopen)
         self.reset(0.0)
 
-    def reset(self, now):
-        """A (re)opened light: nothing known about it yet."""
+    def reset(self, now, chip=None):
+        """A (re)opened light: nothing known about it yet (chip: its USB vendor's, when known)."""
+        if chip is not None:
+            self.chip = chip
         self.opened_at = now
         self.id_at = None
         self.wifi_at = self.ota_at = None
@@ -269,6 +324,10 @@ class Keeper:
         self.info = None
         self.asked_at = None
         self.first_ask = None
+
+    def board(self):
+        """The light's board: what its VERSION says, else what its USB vendor says (a silent light)."""
+        return self.info["board"] if self.info and self.info.get("board") else self.chip
 
     def on_air(self):
         return self.cam_id is not None and self.cam_id in (self.pgm, self.pvw)
@@ -320,6 +379,8 @@ class Keeper:
 
     def flash_blocked(self, dev, now):
         """Why a needed flash must wait (str), or None."""
+        if self.images is not None and self.board() not in self.images:
+            return "the installed firmware has no %s image: the light is left as it is" % self.board()
         if not self.tally_known:
             return "the tally state is unknown (no TALLY frame from the relay yet): the flash waits for gray"
         if self.on_air():
@@ -408,11 +469,19 @@ def light_log_line(line):
     return None
 
 
-def flash(fwdir, binp, dev):
+def flash_cmd(fwdir, binp, dev, board="esp8266"):
+    """The esptool argv writing a board's whole image at 0x0 (esp8266: the core's esptool 3.0; esp32s3:
+    esptool 4.14, whose --chip check refuses another chip on that port)."""
+    return [sys.executable, os.path.join(fwdir, *BOARD_FLASH[board]["esptool"]), "--chip", board,
+            "--port", dev, "--baud", FLASH_BAUD, "--before", "default_reset", "--after", "hard_reset",
+            "write_flash", "0x0", binp]
+
+
+def flash(fwdir, binp, dev, board="esp8266"):
     """esptool write_flash of the whole image at 0x0; (ok, last output lines)."""
-    cmd = [sys.executable, os.path.join(fwdir, "flasher", "esptool.py"), "--chip", "esp8266",
-           "--port", dev, "--baud", FLASH_BAUD, "--before", "default_reset", "--after", "hard_reset",
-           "write_flash", "0x0", binp]
+    if binp is None:  # the artifact was swapped since the light was opened
+        return False, "no %s image installed under %s" % (board, fwdir)
+    cmd = flash_cmd(fwdir, binp, dev, board)
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=FLASH_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -434,10 +503,11 @@ def run(args):
     while True:
         now = time.monotonic()
         if fd is None:
-            dev = args.device or find_light(args.glob)
+            dev = args.device or find_light(args.glob or DEFAULT_GLOBS)
             if dev is None:
                 if not missing_logged:  # one line per state change, never one per retry
-                    LOG.info("no tally light on USB (%s); checking every %.0f s", args.glob, RETRY_S * 5)
+                    LOG.info("no tally light on USB (%s); checking every %.0f s",
+                             " ".join(args.glob or DEFAULT_GLOBS), RETRY_S * 5)
                     missing_logged = True
                 time.sleep(RETRY_S * 5)
                 continue
@@ -445,13 +515,15 @@ def run(args):
             try:
                 fd = open_serial(dev)
                 reader = SerialLines(fd)
-                LOG.info("tally light on %s", dev)
+                chip = light_chip(dev) or "esp8266"  # a --device off USB: the ESP8266, as before v4
+                LOG.info("tally light on %s (USB says %s)", dev, chip)
             except OSError as exc:
                 LOG.warning("cannot open %s: %s; retry", dev, exc)
                 time.sleep(RETRY_S)
                 continue
-            keeper.target, binp = read_target(args.firmware_dir)
-            keeper.reset(now)
+            keeper.target = read_target(args.firmware_dir)[0]
+            keeper.images = {b for b in BOARD_FLASH if board_image(args.firmware_dir, b)}
+            keeper.reset(now, chip)
         if relay.sock is None and now >= relay_retry:
             try:
                 relay.connect()
@@ -493,7 +565,8 @@ def run(args):
                         held = why
                 else:
                     held = None
-                    LOG.warning("FLASH %s: %s, esptool at %s baud", dev, reason, FLASH_BAUD)
+                    board = keeper.board()
+                    LOG.warning("FLASH %s: %s, the %s image, esptool at %s baud", dev, reason, board, FLASH_BAUD)
                     try:
                         os.write(fd, b"UPDATING\n")  # violet "do not unplug"; esptool resets it next
                         termios.tcdrain(fd)
@@ -501,7 +574,7 @@ def run(args):
                         LOG.warning("UPDATING to %s: %s", dev, exc)
                     os.close(fd)
                     fd = reader = None
-                    ok, detail = flash(args.firmware_dir, binp, dev)
+                    ok, detail = flash(args.firmware_dir, board_image(args.firmware_dir, board), dev, board)
                     keeper.flash_done(dev, ok, time.monotonic())
                     (LOG.info if ok else LOG.warning)("FLASH %s %s: %s", dev, "done" if ok else "FAILED", detail)
                     continue
@@ -536,8 +609,9 @@ def main():
     p.add_argument("--host", default="tally.lan")
     p.add_argument("--port", type=int, default=9240)
     p.add_argument("--name", required=True, help="JOIN name, e.g. cam3-usb")
-    p.add_argument("--device", help="the light's tty (default: the first CH340 on --glob)")
-    p.add_argument("--glob", default="/dev/ttyUSB*")
+    p.add_argument("--device", help="the light's tty (default: the first CH340 / Espressif USB tty on --glob)")
+    p.add_argument("--glob", action="append",
+                   help="where to look for the light (repeatable; default %s)" % " ".join(DEFAULT_GLOBS))
     p.add_argument("--id", type=int, help="the camera number sent as SET-ID (default: from the hostname camN)")
     p.add_argument("--firmware-dir", default="/usr/local/lib/camera-box/tally",
                    help="the installed tally-firmware artifact (FIRMWARE_VERSION, the bin, flasher/)")

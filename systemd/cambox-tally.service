@@ -7,6 +7,8 @@
 # to its WiFi on its own. No light plugged in = the service waits quietly and picks it up later.
 # v3: it also asks the light VERSION? and flashes an older one from /usr/local/lib/camera-box/tally
 # (only while this camera is gray), and sets its WiFi / OTA password / camera id over USB.
+# v4 (issue 1587): an ESP32-S3 8x8 matrix light on its native USB (Espressif 303a, /dev/ttyACM*,
+# also group dialout) is found and flashed too, with its own image and esptool.
 # Housekeeping cores only (CPU 3 is camera-box's isolated core). Installed + ENABLED by
 # setup-device.sh, never started by it; verify-device.sh (be) grades it after the reboot.
 Description=camera-box: tally light over USB, WiFi fallback (issue 1578)
