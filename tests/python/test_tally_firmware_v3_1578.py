@@ -25,7 +25,8 @@ def _fn(s, sig):
 def test_fw_version_matches_the_version_file():
     s = _code()
     v = (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip()
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "3"
+    # issue 1587: v4 = the two-board sketch (board= in VERSION / JOIN, the ESP32-S3's stored id)
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "4"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
@@ -34,7 +35,9 @@ def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
     assert "#define EE_SSID 2" in s and "#define EE_PASS 35" in s
     assert "#define EE_OTA_MAGIC 100" in s and "#define EE_OTA 101" in s
     assert "#define EE_OTA_MAX 64" in s
-    assert "#define EEPROM_SIZE 166" in s  # 101 + 64 + 1
+    # issue 1587: the ESP32-S3's stored id after the v3 bytes, so no older byte moves
+    assert "#define EE_ID_MAGIC 166" in s and "#define EE_ID 167" in s
+    assert "#define EEPROM_SIZE 168" in s  # 167 + 1
 
 
 def test_set_id_is_usb_only_and_ram_only():
@@ -55,10 +58,13 @@ def test_set_id_is_usb_only_and_ram_only():
 
 def test_version_line_and_join_carry_id_source_and_version():
     s = _code()
-    assert '"VERSION %d wifi=%s id=%d src=%s ota=%s\\n"' in s
+    # issue 1587: both also name the board, last, so the v3 fields keep their place
+    assert '"VERSION %d wifi=%s id=%d src=%s ota=%s board=%s\\n"' in s
     join = _fn(s, "String joinText(")
     assert '"JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION)' in join
-    assert 'return id_from_usb ? "usb" : "dip";' in s
+    assert '" board=" + BOARD_NAME' in join
+    src = _fn(s, "const char *idSource(")
+    assert 'if (id_from_usb) return "usb";' in src and 'return "dip";' in src
 
 
 def test_ota_runs_only_with_a_stored_password():
