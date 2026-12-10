@@ -11,6 +11,7 @@ paths:
   - "scripts/lib/cambox-tally.sh"
   - "scripts/lib/tally-firmware.sh"
   - "tests/python/test_cambox_tally_*"
+  - "tests/python/test_tally_*"
 ---
 
 # strih-tally: the camera tally lights driven by the strih OBS (issue 1417)
@@ -199,9 +200,9 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
 - **Accepted window:** a flash started on gray runs to its end (esptool up to `FLASH_TIMEOUT_S`, the OTA
   up to `OTA_TIMEOUT_S`); if the camera is cut to program meanwhile, that light shows violet, not red,
   until the flash ends. The cambox does not read the relay during its flash.
-- **The recovery flash takes the first CH340 (USB id 1a86) tty** (`find_light`): a cambox carries only
-  the tally light on a CH340. Another CH340 serial device on a cambox would be flashed after 8 s of
-  silence: give `--device` in the unit then.
+- **The recovery flash takes the first CH340 (USB id 1a86) or Espressif (303a) tty** (`find_light`,
+  ttyUSB* then ttyACM*): a cambox carries only the tally light on such a port. Another CH340 / ESP32
+  serial device on a cambox would be flashed after 8 s of silence: give `--device` in the unit then.
 - **SET-WIFI / SET-OTA are followed by a fresh `VERSION?`** (`Keeper.reask`), and the firmware skips an
   unchanged SET-WIFI (no EEPROM write, no reconnect) and reports VERSION after it: a stored value is never
   re-sent on a stale `wifi=none`.
@@ -235,3 +236,43 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
   `test_strih_tally_install_1417.py` (the conf, the artifact, the two new rows),
   `test_cambox_tally_update_1578.py`, `test_cambox_tally_deploy_1578.py` (the live program on the
   issue-1407 fake ro box).
+
+## Two boards: the ESP8266 ring + the ESP32-S3 8x8 matrix (issue 1587, owner 10.12.2026)
+
+The board table, the image names and the flash commands: `tally/esp/README.md` "Two boards". The rules
+the code keeps:
+
+- **One sketch, one FW_VERSION (4), one protocol.** The per-board `#if` block at the top of
+  `WsTally.ino` is the only place a board differs. `VERSION` and `JOIN` end with `board=`; a light
+  without it (v2/v3) is an ESP8266.
+- **Image choice:** the light's own `board=` wins; a light that never answers is taken by its USB id
+  (`LIGHT_USB_CHIPS`: 1a86 -> esp8266, 303a -> esp32s3). A board the artifact has no image for is left
+  alone (`flash_blocked`). esptool 4.14's `--chip esp32s3` refuses another chip on the port.
+- **The parsers accept unknown `key=value` fields** (`parse_version`, `parse_join`): a later field
+  must never read as a silent light, which means a recovery flash.
+- **Deploy order:** a cambox still on the v3 `cambox_tally.py` reads a v4 ESP8266 light's VERSION
+  (with `board=`) as no answer and recovery-flashes it back to v3, once per hour. Update the camboxes
+  together with the strih (`fleet-relay-upgrade.md`).
+- **src:** `usb` = its cambox drives and updates it; `dip` / `nvs` / `none` = a WiFi light the strih
+  may update over the air (`strih_tally_decision.WIFI_SOURCES`).
+- **The esp32 core's espota (3.3.13) is not the esp8266 one:** SHA-256 + PBKDF2 auth, a `md5_target`
+  argument before the file, and `serve()` reads the module globals `TIMEOUT` / `PROGRESS` that only its
+  own `main()` sets: `OTA_RUNNER` sets main()'s defaults, else it dies with a NameError (found by a
+  local push to a fake device that checks the 3.3.13 handshake). The S3 listens on 8266
+  (`ArduinoOTA.setPort`), like the ESP8266.
+- **The live cambox program embeds `tally_fw_src_ok` / `tally_fw_install` by `declare -f`**: it also
+  needs `declare -p TALLY_FW_IMAGES`, or the box gets no image at all (an empty list grades nothing;
+  `tally_fw_src_ok` now refuses an unset list).
+- **The matrix brightness is always capped** (`cappedBrightness`, `BRIGHTNESS_CAP` 40): Waveshare warns
+  that a bright matrix overheats the board; a test refuses any uncapped `setBrightness`.
+- **Build:** `build-firmware.sh` installs both cores (esp32 3.3.13 is ~1.15 GB of tools in CI) and
+  pins esptool 4.14.0 + intelhex 2.3.0 by sha256 (a commit touching those pins needs
+  `# airuleset:secret-ok <sha256 pins of public downloads>` on `git add` / `git commit`).
+- **Open until a board is on the bench:** the GPIO, the colour order and `MATRIX_ROTATION` come from
+  Waveshare's demos (the owner's board may be a clone); read the first delivered board back live
+  (`lsusb` 303a:1001, red is red, the digit upright) before any rollout.
+- Tests: `test_tally_matrix_1587.py` (the header compiled as C and C++ on the host),
+  `test_tally_two_boards_firmware_1587.py` (sketch pins, the build with a fake arduino-cli + downloads,
+  the pin refusal), `test_cambox_tally_two_boards_1587.py` (detection, VERSION, image choice, a pty run
+  flashing a silent S3, the live deploy installing the S3 set), `test_strih_tally_two_boards_1587.py`
+  (JOIN board, the OTA verdict, both espota signatures).
