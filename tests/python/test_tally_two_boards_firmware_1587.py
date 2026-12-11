@@ -74,7 +74,8 @@ def test_the_per_board_constants():
 def test_version_and_join_name_the_board():
     s = _code()
     rv = _fn(s, "void reportVersion(")
-    assert "board=%s\\n" in rv and "BOARD_NAME" in rv
+    # v5 (issue 1587, owner 11.12.2026): the light's letter follows the board, last
+    assert "board=%s letter=%c\\n" in rv and "BOARD_NAME" in rv
     assert '" board=" + BOARD_NAME' in _fn(s, "String joinText(")
 
 
@@ -91,8 +92,9 @@ def test_the_s3_stores_its_set_id_and_reads_it_back_at_power_on():
     assert "EEPROM" not in dip                       # the ESP8266 keeps SET-ID in RAM (its DIP switches rule)
     assert nodip.index("EEPROM.read(EE_ID) == n) return;") < nodip.index("EEPROM.write(EE_ID")  # no wear
     assert "EEPROM.commit();" in nodip
-    set_id = _fn(s, "void setId(")
-    assert set_id.index("tally_id = n;") < set_id.index("saveId(n);") < set_id.index("startBlink();")
+    # v5: SET-ID (USB) and SET-ID-OF (WiFi, by letter) share applyId
+    apply = _fn(s, "void applyId(")
+    assert apply.index("tally_id = n;") < apply.index("saveId(n);") < apply.index("startBlink();")
     setup = _fn(s, "void setup(")
     stored = setup[setup.index("#else", setup.index("#if HAS_DIP")):]
     assert "EEPROM.read(EE_ID_MAGIC) == ID_MAGIC" in stored and "<= 99" in stored and "id_from_store = true;" in stored
@@ -114,8 +116,9 @@ def test_the_matrix_shows_the_number_then_the_state():
     i = loop.index("if (blink_steps > 0)")
     assert "drawNumber(tally_id);" in loop[i:] and "ID_SHOW_MS" in loop[i:]
     draw = _fn(s, "void drawNumber(")
-    assert "tally_matrix_number(id, cells);" in draw
-    assert "tally_matrix_index(x, y, MATRIX_ROTATION)" in draw and "cappedBrightness(luminance)" in draw
+    assert "tally_matrix_number(id, cells);" in draw and "drawCells(cells, white);" in draw
+    cells = _fn(s, "void drawCells(")   # v5: every matrix picture (number, letter) draws through it
+    assert "tally_matrix_index(x, y, MATRIX_ROTATION)" in cells and "cappedBrightness(luminance)" in cells
 
 
 def test_every_draw_is_capped_for_the_usb_power_budget():
@@ -144,7 +147,9 @@ def test_the_s3_ota_listens_where_the_esp8266_does():
 def test_the_s3_log_never_blocks_and_the_wifi_radio_stays_awake():
     setup = _fn(_code(), "void setup(")
     assert setup.index("USE_SERIAL.setTxTimeoutMs(0);") < setup.index("delay(500);")
-    s3 = setup[setup.index("base_hostname = espHostBase();"):]
+    assert setup.index("base_hostname = espHostBase();") < setup.index("wifiStation();")
+    station = _fn(_code(), "void wifiStation(")   # v5: setup and the WiFi-back-on path share it
+    s3 = station[station.index("#else"):]
     assert s3.index("WiFi.hostname(hostname);") < s3.index("WiFi.mode(WIFI_STA);")  # the ESP32 takes it before
     assert "WiFi.setSleep(false);" in s3 and "WiFi.setAutoReconnect(true);" in s3
 

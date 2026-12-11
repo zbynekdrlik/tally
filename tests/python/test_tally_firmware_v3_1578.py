@@ -25,8 +25,9 @@ def _fn(s, sig):
 def test_fw_version_matches_the_version_file():
     s = _code()
     v = (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip()
-    # issue 1587: v4 = the two-board sketch (board= in VERSION / JOIN, the ESP32-S3's stored id)
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "4"
+    # issue 1587: v4 = the two-board sketch (board= in VERSION / JOIN, the ESP32-S3's stored id); v5 = the
+    # light's letter, the letter + number on WiFi, WiFi off on a cambox (owner 11.12.2026)
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "5"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
@@ -37,19 +38,24 @@ def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
     assert "#define EE_OTA_MAX 64" in s
     # issue 1587: the ESP32-S3's stored id after the v3 bytes, so no older byte moves
     assert "#define EE_ID_MAGIC 166" in s and "#define EE_ID 167" in s
-    assert "#define EEPROM_SIZE 168" in s  # 167 + 1
+    # v5 (issue 1587): the light's letter after the id, again no older byte moves
+    assert "#define EE_LETTER_MAGIC 168" in s and "#define EE_LETTER 169" in s
+    assert "#define EEPROM_SIZE 170" in s  # 169 + 1
 
 
 def test_set_id_is_usb_only_and_ram_only():
     s = _code()
     set_id = _fn(s, "void setId(")
     assert "EEPROM" not in set_id
-    assert "n < 1 || n > 99" in set_id
-    assert "WiFi.hostname(hostname)" in set_id and "startBlink()" in set_id
-    assert "joinText()" in set_id and "reportVersion()" in set_id
+    assert "n < 1 || n > 99" in set_id and "applyId(n, true);" in set_id
+    apply = _fn(s, "void applyId(")   # v5: shared with SET-ID-OF (WiFi, by letter)
+    assert "EEPROM" not in apply
+    assert "WiFi.hostname(hostname)" in apply and "startBlink()" in apply
+    assert "joinText()" in apply and "reportVersion()" in apply
     # only the USB reader dispatches SET-ID / SET-OTA / UPDATING, never the WebSocket parser
     parse = _fn(s, "void parseMessage(")
-    for word in ("SET-ID", "SET-OTA", "UPDATING", "SET-WIFI"):
+    # v5 (owner 11.12.2026): the one exception is SET-ID-OF <letter> <n>, re-assigning a light by its letter
+    for word in ("SET-ID ", "SET-OTA", "UPDATING", "SET-WIFI", "SET-LETTER"):
         assert word not in parse
     usb = _fn(s, "void readUsb(")
     assert 'strncmp(usb_line, "SET-ID ", 7) == 0' in usb
@@ -59,7 +65,8 @@ def test_set_id_is_usb_only_and_ram_only():
 def test_version_line_and_join_carry_id_source_and_version():
     s = _code()
     # issue 1587: both also name the board, last, so the v3 fields keep their place
-    assert '"VERSION %d wifi=%s id=%d src=%s ota=%s board=%s\\n"' in s
+    # v5: then the light's letter
+    assert '"VERSION %d wifi=%s id=%d src=%s ota=%s board=%s letter=%c\\n"' in s
     join = _fn(s, "String joinText(")
     assert '"JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION)' in join
     assert '" board=" + BOARD_NAME' in join
