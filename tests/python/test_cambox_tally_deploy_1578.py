@@ -69,6 +69,37 @@ def test_program_installs_inside_one_window_and_starts_after_the_close(tmp_path)
         assert v not in r.stdout + r.stderr
 
 
+def test_a_first_install_on_a_camera_without_the_unit_installs_and_starts(tmp_path):
+    # 11.12.2026 live: `--apply --box cam1` on a cambox that never had cambox-tally failed at once,
+    # "Failed to stop cambox-tally.service: Unit cambox-tally.service not loaded." A first install
+    # has nothing to stop: it must install inside the window and start after the close.
+    box = _box(tmp_path)
+    root = tmp_path / "root"
+    text = _program(_stage(tmp_path), SECRETS)
+    r = fk.run_text(box, text, strict="set -euo pipefail", CAMBOX_TALLY_ROOT=str(root),
+                    FAKE_NOT_LOADED_UNITS="cambox-tally")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "tally firmware v3 installed" in r.stdout
+    lines = fk.log(box)
+    rw = fk.index(lines, "mount -o remount,rw")
+    enable = fk.index(lines, "systemctl enable cambox-tally")
+    ro = fk.index(lines, "mount -o remount,ro")
+    start = fk.index(lines, "systemctl start cambox-tally")
+    assert rw < enable < ro < start
+    assert fk.root(box) == "ro" and fk.starts_on_rw(lines) == []
+    assert (root / "usr/local/sbin/cambox-tally").is_file()
+
+
+def test_a_first_install_whose_rw_remount_is_refused_starts_no_unit_it_never_had(tmp_path):
+    box = _box(tmp_path)
+    text = _program(_stage(tmp_path))
+    r = fk.run_text(box, text, strict="set -euo pipefail", CAMBOX_TALLY_ROOT=str(tmp_path / "root"),
+                    FAKE_NOT_LOADED_UNITS="cambox-tally", FAKE_RW_FAIL="1")
+    assert r.returncode == 1
+    assert "the rw remount was refused; nothing was changed" in r.stderr
+    assert fk.starts(fk.log(box)) == []
+
+
 def test_a_busy_root_fails_by_name_and_starts_nothing(tmp_path):
     box = _box(tmp_path)
     text = _program(_stage(tmp_path))

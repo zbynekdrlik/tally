@@ -60,12 +60,28 @@ import signal
 import sys
 import time
 
+import strih_tally_decision as decision
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-import strih_tally_decision as decision
-
 LOG = logging.getLogger("strih-tally")
+
+
+class QuietStateReads(logging.Filter):
+    """Issue 1578 (11.12.2026): drop websockets' `connection rejected (200 OK)` INFO line, logged for every
+    successful plain HTTP answer of process_request (`GET /state`, `/api/status`). bkshading reads /state
+    about three times a second, which put 41 387 such lines in 3 h into the journal and buried the lights'
+    JOIN / LEAVE. A real refusal (any other status) and every connection open / close line stay."""
+
+    def filter(self, record):
+        return not (record.msg == "connection rejected (%d %s)" and record.args and record.args[0] == 200)
+
+
+def quiet_state_reads():
+    """Install QuietStateReads once on the websockets server logger."""
+    log = logging.getLogger("websockets.server")
+    if not any(isinstance(f, QuietStateReads) for f in log.filters):
+        log.addFilter(QuietStateReads())
 
 # obs-websocket 5 event subscription: Scenes (4) + Inputs (8) + Transitions (16) + SceneItems (128)
 # + Ui (1024, StudioModeStateChanged).
@@ -663,6 +679,7 @@ def main(argv=None):
     p.add_argument("--conf", help="the OTA= file (default: the systemd credential tally-wifi)")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    quiet_state_reads()
     asyncio.run(_run(args))
     return 0
 
