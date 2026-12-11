@@ -58,12 +58,13 @@
 #define MATRIX_ROTATION 0 // quarter turns clockwise, so the number stands upright as mounted
 #define HAS_DIP 0         // no DIP switches: the id is the cambox's SET-ID, stored (EE_ID)
 #define LED_MATRIX 1
-#define BRIGHTNESS_CAP 40 // 64 LEDs on one USB port: full red ~ 64 x 20 mA x 40/255 = 200 mA
+// issue 1587 v7 (owner 11.12.2026: "strasne je horuce"): 40 ran hot with the whole matrix red
+#define BRIGHTNESS_CAP 24 // 64 LEDs on one USB port: full red ~ 64 x 20 mA x 24/255 = 120 mA
 #endif
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 6
+#define FW_VERSION 7
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -730,6 +731,8 @@ void setup() {
 
 	USE_SERIAL.begin(115200);
 #if !defined(ESP8266)
+  // issue 1587 v7: 80 MHz is plenty for the WebSocket, the LEDs and the WiFi, and much cooler than 240
+  setCpuFrequencyMhz(80);
   // issue 1587: on a charger nobody reads the USB port; the log must never block the loop
   USE_SERIAL.setTxTimeoutMs(0);
 #endif
@@ -834,6 +837,9 @@ void setup() {
 unsigned long lastLinkLog = 0;
 
 void loop() {
+#if !defined(ESP8266)
+  delay(2); // issue 1587 v7: yield every pass (the idle task lets the S3 core rest instead of spinning)
+#endif
 
   unsigned long currentMillis = millis();
 
@@ -849,9 +855,16 @@ void loop() {
   // issue 1578: one link line every 10 s (WiFi state, RSSI, WebSocket state)
   if ((unsigned long)(currentMillis - lastLinkLog) >= 10000) {
     lastLinkLog = currentMillis;
+#if defined(ESP8266)
     USE_SERIAL.printf("[link] t=%lus src=%s wifi=%d rssi=%d ch=%d ws=%d id=%d pgm=%d pvw=%d\n",
                       currentMillis / 1000, usb_active ? "usb" : "wifi", (int)WiFi.status(), (int)WiFi.RSSI(),
                       (int)WiFi.channel(), io_status ? 1 : 0, tally_id, pgm, pvw);
+#else
+    // issue 1587 v7: the chip temperature, so a thermal change is measured
+    USE_SERIAL.printf("[link] t=%lus src=%s wifi=%d rssi=%d ch=%d ws=%d id=%d pgm=%d pvw=%d temp=%.0f\n",
+                      currentMillis / 1000, usb_active ? "usb" : "wifi", (int)WiFi.status(), (int)WiFi.RSSI(),
+                      (int)WiFi.channel(), io_status ? 1 : 0, tally_id, pgm, pvw, temperatureRead());
+#endif
   }
 
 	if(WiFi.status() == WL_CONNECTED) {
