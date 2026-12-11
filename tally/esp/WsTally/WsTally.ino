@@ -52,7 +52,9 @@
 #define BOARD_NAME "esp32s3"
 #define LED_PIN 14
 #define NUMPIXELS 64
-#define LED_TYPE (NEO_GRB + NEO_KHZ800)
+// issue 1587 (owner 11.12.2026, the first delivered board): with NEO_GRB the matrix showed red as green
+// and green as red, so its WS2812 take the bytes in RGB order (the ESP8266 ring stays NEO_GRB).
+#define LED_TYPE (NEO_RGB + NEO_KHZ800)
 #define MATRIX_ROTATION 0 // quarter turns clockwise, so the number stands upright as mounted
 #define HAS_DIP 0         // no DIP switches: the id is the cambox's SET-ID, stored (EE_ID)
 #define LED_MATRIX 1
@@ -61,15 +63,16 @@
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 4
+#define FW_VERSION 5
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
 // so a v2 light keeps its WiFi on the update), [166] ID_MAGIC when an id is stored, [167] the id (v4,
-// ESP32-S3 only, issue 1587). A firmware update over USB or OTA writes only the app region on the
+// ESP32-S3 only, issue 1587), [168] LETTER_MAGIC when a letter is stored, [169] the light's letter A-Z
+// (v5, both boards, issue 1587). A firmware update over USB or OTA writes only the app region on the
 // ESP8266, so all of it survives the update; on the ESP32-S3 (EEPROM = NVS) an OTA update keeps it and
 // a USB flash of the merged image clears it (the cambox sends WiFi, OTA password and id again at once).
-#define EEPROM_SIZE 168
+#define EEPROM_SIZE 170
 #define EE_LUMI 0
 #define EE_WIFI_MAGIC 1
 #define EE_SSID 2
@@ -84,6 +87,12 @@
 #define EE_ID_MAGIC 166
 #define EE_ID 167
 #define ID_MAGIC 0x1D
+#define EE_LETTER_MAGIC 168
+#define EE_LETTER 169
+#define LETTER_MAGIC 0x4C
+// issue 1587 (owner 11.12.2026): the light's own letter (A, B, C, ... one per board, set once over USB
+// with SET-LETTER), so the owner can name it ("A") when it should move to another camera; 0 = none.
+char light_letter = 0;
 // issue 1578 v3: ArduinoOTA for the WiFi-only lights (hand cameras behind a Teradek): the venue strih
 // pushes the firmware it carries (espota). No password stored = no OTA listener at all.
 char ota_pass[EE_OTA_MAX + 1] = "";
@@ -124,6 +133,17 @@ size_t usb_len = 0;
 bool usb_seen = false;
 unsigned long usb_last = 0;
 bool usb_was_active = false;
+// issue 1587 (owner 11.12.2026: "ked je pripojene do camboxu ... vtedy ma vypnute wifi lebo wifi je
+// nestabilne a nech ho nezatazuje"): USB active this long = the cambox drives the light, the WiFi radio
+// goes off; it comes back on the moment USB goes silent (USB_TIMEOUT_MS), so the light never goes dark.
+#define WIFI_OFF_AFTER_USB_MS 10000
+unsigned long usb_active_since = 0;
+bool wifi_off = false;
+// issue 1587: the WiFi-mode picture of a matrix light: its letter, then its number, IDENT_PHASE_MS each,
+// in the tally colour
+#define IDENT_PHASE_MS 700
+int ident_phase = -1;
+uint32_t ident_color = 0;
 
 #if HAS_DIP
 #define SW_1 16
@@ -236,18 +256,35 @@ void doSignal(uint32_t color, int region = R_ALL){
 #if LED_MATRIX
 // issue 1587: the tally number on the matrix (tally_matrix.h: one 5x7 digit, two 3x5 digits, a dash
 // for none), white at the capped brightness.
-void drawNumber(int id) {
-  uint8_t cells[TALLY_MATRIX_N];
-  tally_matrix_number(id, cells);
+void drawCells(const uint8_t cells[TALLY_MATRIX_N], uint32_t color) {
   pixels.setBrightness(cappedBrightness(luminance));
   pixels.clear();
   for (int y = 0; y < TALLY_MATRIX_N; y++) {
     for (int x = 0; x < TALLY_MATRIX_N; x++) {
-      if (cells[y] & (1u << x)) pixels.setPixelColor(tally_matrix_index(x, y, MATRIX_ROTATION), white);
+      if (cells[y] & (1u << x)) pixels.setPixelColor(tally_matrix_index(x, y, MATRIX_ROTATION), color);
     }
   }
   pixels.show();
   signal_color = 1; // not a real colour: the next state is drawn again
+}
+
+void drawNumber(int id) {
+  uint8_t cells[TALLY_MATRIX_N];
+  tally_matrix_number(id, cells);
+  drawCells(cells, white);
+}
+
+// issue 1587 (owner 11.12.2026: "ked su na wifi ... blikalo pismeno a na ake cislo je nastavene ...
+// A1A1A1"): off a cambox the matrix alternates the light's letter and its camera number, in the tally
+// colour (red = program, green = preview, the dim idle colour otherwise); redrawn only on a change.
+void drawIdentity(unsigned long now, uint32_t color) {
+  int phase = (int)((now / IDENT_PHASE_MS) % 2);
+  if (phase == ident_phase && color == ident_color && signal_color == 1) return;
+  uint8_t cells[TALLY_MATRIX_N];
+  if (phase == 0) tally_matrix_letter(light_letter, cells); else tally_matrix_number(tally_id, cells);
+  drawCells(cells, color);
+  ident_phase = phase;
+  ident_color = color;
 }
 
 // "ESP-XXXXXX" from the MAC, the name an ESP8266 gives itself, so the JOIN names look alike
@@ -291,15 +328,23 @@ const char *idSource() {
 }
 
 void reportVersion() {
-  USE_SERIAL.printf("VERSION %d wifi=%s id=%d src=%s ota=%s board=%s\n", FW_VERSION, wifi_ssid[0] ? "set" : "none",
-                    tally_id, idSource(), ota_pass[0] ? "set" : "none", BOARD_NAME);
+  USE_SERIAL.printf("VERSION %d wifi=%s id=%d src=%s ota=%s board=%s letter=%c\n", FW_VERSION,
+                    wifi_ssid[0] ? "set" : "none", tally_id, idSource(), ota_pass[0] ? "set" : "none", BOARD_NAME,
+                    light_letter ? light_letter : '-');
+}
+
+void loadLetter() {
+  char c = (char)EEPROM.read(EE_LETTER);
+  light_letter = (EEPROM.read(EE_LETTER_MAGIC) == LETTER_MAGIC && c >= 'A' && c <= 'Z') ? c : 0;
 }
 
 // The JOIN the strih relay logs and lists: the hostname, then id / source / firmware version / board as
 // key=value fields (strih_tally.py splits them; an older relay keeps the whole text as the name).
 String joinText() {
-  return "JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION) +
-         " board=" + BOARD_NAME;
+  String text = "JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION) +
+               " board=" + BOARD_NAME;
+  if (light_letter) text += String(" letter=") + light_letter;
+  return text;
 }
 
 void startBlink() {
@@ -326,16 +371,17 @@ void saveId(int n) {
 
 // "SET-ID <n>" (USB only): the cambox's camera number. A change shows the new id, renames the WiFi
 // hostname and re-JOINs the relay, so strih-tally lists the new number at once.
-void setId(const char *arg) {
-  int n = atoi(arg);
-  if (n < 1 || n > 99) {
-    USE_SERIAL.printf("ID-SET refused (want SET-ID <1..99>)\n");
-    return;
+void applyId(int n, bool from_usb) {
+  bool changed = (n != tally_id) || (from_usb && !id_from_usb);
+  if (from_usb) {
+    id_from_usb = true;
+  } else {
+    // issue 1587: SET-ID-OF over WiFi: the S3 stores it (src=nvs); the ESP8266 keeps it until power-on
+    id_from_usb = false;
+    id_from_store = true;
   }
-  bool changed = (n != tally_id) || !id_from_usb;
-  id_from_usb = true;
   if (!changed) return; // the cambox re-sends it every ~10 s: quiet unless it changes
-  USE_SERIAL.printf("ID-SET %d (was %d, power-on %d)\n", n, tally_id, boot_id);
+  USE_SERIAL.printf("ID-SET %d (was %d, power-on %d, %s)\n", n, tally_id, boot_id, from_usb ? "usb" : "wifi");
   tally_id = n;
   saveId(n);
   hostname = base_hostname + "-" + tally_id;
@@ -346,6 +392,87 @@ void setId(const char *arg) {
     webSocket.sendTXT(message);
   }
   reportVersion();
+}
+
+void setId(const char *arg) {
+  int n = atoi(arg);
+  if (n < 1 || n > 99) {
+    USE_SERIAL.printf("ID-SET refused (want SET-ID <1..99>)\n");
+    return;
+  }
+  applyId(n, true);
+}
+
+// "SET-ID-OF <letter> <n>" (issue 1587, owner 11.12.2026): re-assign a light by its letter while it runs
+// on WiFi; every other light ignores it. A light its cambox drives keeps that cambox's number.
+void setIdOf(const char *arg, unsigned long now) {
+  char c = arg[0];
+  if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+  if (!light_letter || c != light_letter || arg[1] != ' ') return;
+  int n = atoi(arg + 2);
+  if (n < 1 || n > 99) {
+    USE_SERIAL.printf("ID-SET refused (want SET-ID-OF <letter> <1..99>)\n");
+    return;
+  }
+  if (usbActive(now)) {
+    USE_SERIAL.printf("ID-SET %d by letter refused: a cambox drives this light over USB\n", n);
+    return;
+  }
+  applyId(n, false);
+}
+
+// "SET-LETTER <A-Z>" (USB only): the light's own letter, stored on both boards.
+void setLetter(const char *arg) {
+  char c = arg[0];
+  if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+  if (c < 'A' || c > 'Z' || arg[1] != 0) {
+    USE_SERIAL.printf("LETTER-SET refused (want SET-LETTER <A-Z>)\n");
+    return;
+  }
+  if (c != light_letter) {
+    EEPROM.write(EE_LETTER, (uint8_t)c);
+    EEPROM.write(EE_LETTER_MAGIC, LETTER_MAGIC);
+    EEPROM.commit();
+    light_letter = c;
+    ident_phase = -1;
+    if (io_status) {
+      String message = joinText();
+      webSocket.sendTXT(message);
+    }
+  }
+  USE_SERIAL.printf("LETTER-SET %c\n", light_letter);
+  reportVersion();
+}
+
+// the WiFi station with this board's settings (setup, and back on after a cambox let go of the light)
+void wifiStation() {
+#if defined(ESP8266)
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP); // issue 1578: modem sleep drops frames + pongs on a busy AP
+  WiFi.hostname(hostname);
+#else
+  WiFi.hostname(hostname); // the ESP32 takes the hostname only before the station starts
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false); // issue 1578: modem sleep drops frames + pongs on a busy AP
+#endif
+  WiFi.setAutoReconnect(true);
+  if (wifi_ssid[0]) WiFi.begin(wifi_ssid, wifi_pass); // none stored: USB only until SET-WIFI
+}
+
+// issue 1587: the radio off while a cambox drives the light, back on when USB goes silent.
+void radioFollowUsb(bool usb_active, unsigned long now) {
+  if (usb_active && !wifi_off && (unsigned long)(now - usb_active_since) >= WIFI_OFF_AFTER_USB_MS) {
+    webSocket.disconnect();
+    io_status = false;
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    wifi_off = true;
+    USE_SERIAL.printf("[wifi] off t=%lus: the cambox drives this light over USB\n", now / 1000);
+  } else if (!usb_active && wifi_off) {
+    wifiStation();
+    wifi_off = false;
+    USE_SERIAL.printf("[wifi] on t=%lus: USB went silent\n", now / 1000);
+  }
 }
 
 void loadOta() {
@@ -461,6 +588,8 @@ void readUsb(unsigned long now) {
           doSignal(violet);
         } else if (strncmp(usb_line, "SET-ID ", 7) == 0) {
           setId(usb_line + 7);
+        } else if (strncmp(usb_line, "SET-LETTER ", 11) == 0) {
+          setLetter(usb_line + 11);
         } else if (strcmp(usb_line, "PING") != 0) {
           USE_SERIAL.printf("[usb] %s\n", usb_line);
           parseMessage((uint8_t *)usb_line);
@@ -576,6 +705,8 @@ void parseMessage( uint8_t * payload ){
       tally_color = gray;
     }
 
+  }else if(cmd.equals("SET-ID-OF")){
+    setIdOf(message.substring(cmd.length() + 1).c_str(), millis());
   }else if(cmd.equals("TALLY-TRS")){
     if( tally_id != 0 && (pgm == tally_id || pvw == tally_id || trs == tally_id) ){
       tally_color = red;
@@ -615,6 +746,7 @@ void setup() {
   }
   loadWifi();
   loadOta();
+  loadLetter();
 
   doSignal(white, R_DOT); //power on
 
@@ -666,36 +798,17 @@ void setup() {
     reportVersion();
     //strcpy(watch_id, id.c_str());
 
+    WiFi.persistent(false); // issue 1578: never write the credentials to flash on every boot
 #if defined(ESP8266)
-    WiFi.persistent(false); // issue 1578: never write the credentials to flash on every boot
-    WiFi.mode(WIFI_STA); //SET STATION MODE // wifi simple client to avoid switching between modes
-    WiFi.setSleepMode(WIFI_NONE_SLEEP); // issue 1578: modem sleep drops frames + pongs on a busy AP
-    WiFi.setAutoReconnect(true);
-
-    //Get Default Hostname
+    WiFi.mode(WIFI_STA); // the default hostname exists once the station mode is set
     USE_SERIAL.printf("Default hostname: %s\n", WiFi.hostname().c_str());
-
-    //Set new hostname
     base_hostname = WiFi.hostname();
-    hostname = base_hostname + "-" + tally_id;
-
-    //String hostname = WiFi.hostname() + "-" + tally_id;
-    WiFi.hostname(hostname);
 #else
-    // issue 1587: the ESP32 takes the hostname only before the station starts
     base_hostname = espHostBase();
-    hostname = base_hostname + "-" + tally_id;
-    WiFi.hostname(hostname);
-    WiFi.persistent(false); // issue 1578: never write the credentials to flash on every boot
-    WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false); // issue 1578: modem sleep drops frames + pongs on a busy AP
-    WiFi.setAutoReconnect(true);
 #endif
-
-    //Get Current Hostname
+    hostname = base_hostname + "-" + tally_id;
     USE_SERIAL.printf("New hostname: %s\n", hostname.c_str());
-
-	if (wifi_ssid[0]) WiFi.begin(wifi_ssid, wifi_pass); // none stored: USB only until SET-WIFI
+    wifiStation();
 
 	//WiFi.disconnect();
 	// issue 1578: no blocking wait for WiFi: a light on USB works without it; loop() shows blue
@@ -731,7 +844,9 @@ void loop() {
   if (usb_active != usb_was_active) {
     USE_SERIAL.printf("[src] %s t=%lus\n", usb_active ? "usb" : "wifi", currentMillis / 1000);
     usb_was_active = usb_active;
+    if (usb_active) usb_active_since = currentMillis;
   }
+  radioFollowUsb(usb_active, currentMillis);
 
   // issue 1578: one link line every 10 s (WiFi state, RSSI, WebSocket state)
   if ((unsigned long)(currentMillis - lastLinkLog) >= 10000) {
@@ -770,7 +885,10 @@ void loop() {
       blink_next = currentMillis + (on ? 100 : 400);
 #endif
       blink_steps--;
-      if (blink_steps == 0) signal_color = 1; // not a real colour: the next state is drawn again
+      if (blink_steps == 0) {
+        signal_color = 1; // not a real colour: the next state is drawn again
+        ident_phase = -1; // and the WiFi-mode picture too
+      }
     }
     return;
   }
@@ -815,6 +933,12 @@ void loop() {
       if(tally_locked){
         tally_color = yellow;
       }
+#if LED_MATRIX
+      if (!usb_active) { // issue 1587: off a cambox the matrix says which light it is and its number
+        drawIdentity(currentMillis, tally_color);
+        return;
+      }
+#endif
        // How much time has passed, accounting for rollover with subtraction!
        if ((unsigned long)(currentMillis - previousMillis) >= interval) {
           if( tally_color == gray ){

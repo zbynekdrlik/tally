@@ -158,7 +158,7 @@ def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, pr
 # --- issue 1578 v3: the light list, duplicate ids, the OTA update ----------------------------------
 
 OTA_EVERY_S = 3600.0   # one OTA attempt per light per hour, never a tight retry
-_JOIN_FIELD = re.compile(r"^(id|src|fw|board)=(\S{1,16})$")
+_JOIN_FIELD = re.compile(r"^(id|src|fw|board|letter)=(\S{1,16})$")
 # Where a light's id came from (issue 1587): usb = a cambox's SET-ID this power-on (the cambox drives
 # and updates it), dip = the ESP8266's switches, nvs = the ESP32-S3's stored SET-ID, none = an
 # ESP32-S3 never assigned. Only usb is a cambox's light; the others run on their WiFi.
@@ -173,8 +173,8 @@ OTA_IMAGES = {
 
 
 def parse_join(text):
-    """`JOIN <host> [id=<n>] [src=usb|dip|nvs|none] [fw=<v>] [board=<b>]` -> (host, {"id": int,
-    "src": str, "fw": int, "board": str}). A v1/v2 light sends only the host, a v3 light no board
+    """`JOIN <host> [id=<n>] [src=usb|dip|nvs|none] [fw=<v>] [board=<b>] [letter=<A-Z>]` -> (host, {"id": int,
+    "src": str, "fw": int, "board": str, "letter": str}). A v1/v2 light sends only the host, a v3 light no board
     (fields absent); a field that does not parse is left out."""
     words = text.split()[1:]
     host = words[0] if words else ""
@@ -189,6 +189,9 @@ def parse_join(text):
                 fields[k] = int(v)
         elif k == "src":
             if v in ID_SOURCES:
+                fields[k] = v
+        elif k == "letter":  # v5 (issue 1587): one upper-case letter, the light's own name
+            if re.fullmatch(r"[ABCDEFGHIJKLMNOPQRSTUVWXYZ]", v):
                 fields[k] = v
         elif re.fullmatch(r"[a-z0-9]+", v):
             fields[k] = v

@@ -100,7 +100,10 @@ TRANSITION_ENDS = frozenset({"SceneTransitionEnded", "SceneTransitionVideoEnded"
 # A transition whose end event never came (an interrupted one) is ended after this long.
 TRANSITION_MAX_S = 15.0
 # The texts the relay passes on: the firmware's commands + JOIN.
-RELAY_COMMANDS = frozenset({"JOIN", "TALLY-PGM", "TALLY-PVW", "TALLY-TRS", "TALLY-LOCK", "SET-LUMINANCE"})
+# issue 1587 (owner 11.12.2026): SET-ID-OF <letter> <n> re-assigns a light on WiFi by its letter; every
+# light gets it, only the one with that letter takes it (scripts/tally-set-id-of.py sends it).
+RELAY_COMMANDS = frozenset({"JOIN", "TALLY-PGM", "TALLY-PVW", "TALLY-TRS", "TALLY-LOCK", "SET-LUMINANCE",
+                            "SET-ID-OF"})
 # A WsTally frame is a short command line; the ESP8266 copies a whole frame into an Arduino String.
 MAX_FRAME_BYTES = 256
 JOIN_NAME_MAX = 64
@@ -363,7 +366,7 @@ class Tally:
                     now = time.monotonic()
                     self.join_times[name] = [t for t in self.join_times.get(name, ())
                                              if now - t <= decision.FLAP_WINDOW_S] + [now]
-                    extra = "".join(f" {k}={fields[k]}" for k in ("id", "src", "fw", "board") if k in fields)
+                    extra = "".join(f" {k}={fields[k]}" for k in ("id", "src", "fw", "board", "letter") if k in fields)
                     text = f"JOIN {name}{extra}"
                     LOG.info("JOIN %s%s %s", name, extra, peer)
                     if decision.is_bridge(name):
@@ -374,6 +377,8 @@ class Tally:
                                              "src": fields.get("src"), "fw": fields.get("fw")}
                         if "board" in fields:  # v4 (issue 1587); a v3 light is an ESP8266
                             self.lights[conn]["board"] = fields["board"]
+                        if "letter" in fields:  # v5 (issue 1587): the light's own letter
+                            self.lights[conn]["letter"] = fields["letter"]
                     self._check_duplicates()
                 await self.send_all([text], exclude=conn)
         except Exception as exc:  # noqa: BLE001 -- a broken (or oversized-frame) client is just gone
