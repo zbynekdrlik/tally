@@ -276,3 +276,29 @@ the code keeps:
   the pin refusal), `test_cambox_tally_two_boards_1587.py` (detection, VERSION, image choice, a pty run
   flashing a silent S3, the live deploy installing the S3 set), `test_strih_tally_two_boards_1587.py`
   (JOIN board, the OTA verdict, both espota signatures).
+
+## The S3 matrix in the field: v5-v10 (issue 1587, owner 11.12.2026)
+
+- **Colour order: `NEO_RGB`** on the delivered Waveshare-design boards (NEO_GRB showed red as green).
+- **Every light has a LETTER** (`SET-LETTER <A-Z>` over USB, EEPROM 168/169; `letter=` in VERSION and
+  JOIN). For 10 s after power-on or a new number the matrix alternates letter + number; then the plain
+  tally. `scripts/tally-set-id-of.py <letter> <n>` re-assigns a WiFi light through strih-tally's
+  `SET-ID-OF` relay; a light its cambox drives keeps the cambox's number.
+- **On a cambox USB the light turns its WiFi radio off** after 10 s of USB lines and back on the moment
+  USB goes silent (5 s), so it never goes dark.
+- **Never lower the S3 CPU clock.** The 64-pixel stream is 1536 RMT symbols in 48-symbol blocks,
+  refilled by interrupt; at 80 MHz with the WiFi on the refill came late and the matrix showed
+  scrambled glyphs at full brightness (v7 -> v8). Heat is cut by the 24/255 LED cap, the 2 ms yield per
+  loop pass and the radio off on a cambox; `temp=` on the S3 link line measures it (~45-55 C chip).
+- **esptool's reset after a flash is a USB chip reset** (`rst:0x15 USB_UART_CHIP_RESET`), not a power-on;
+  v9 does one `esp_restart()` on `ESP_RST_USB` / `ESP_RST_JTAG` so the LEDs start clean.
+- **A cambox flash writes the merged image, which clears the S3's NVS**: WiFi / OTA / id come back from
+  the cambox, the letter from `Keeper.carry_letter` (the VERSION before the flash, sent back once). A
+  strih OTA writes the app only and keeps NVS (letter included).
+- **Probe a new board before it gets a letter:** a no-WiFi sketch that paints each row one solid colour
+  (red, green, blue, white, repeated). One delivered board (D4:05:92:41:18:20) was broken from row 3,
+  which only a full-matrix picture shows (a pixel-0..10 probe and the letter glyphs looked fine).
+- **The idle dot needs its own colour on the matrix** ((255, 200, 150) under the 24/255 cap); the ring's
+  (100, 80, 60) is ~4 % there and reads as "not running".
+- An old ESP8266 light whose stored OTA password is not the strih's derived one fails the strih OTA with
+  `Authentication Failed` (retried hourly); its cambox USB update sends the current password first.
