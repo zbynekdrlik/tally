@@ -64,7 +64,7 @@
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 9
+#define FW_VERSION 10
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -163,7 +163,13 @@ bool tally_locked = false;
 int luminance = 255; //at full
 
 uint32_t black = pixels.Color(0, 0, 0);
+#if LED_MATRIX
+// issue 1587 v10: the matrix's idle dot under its 24/255 cap -- the ring's (100, 80, 60) came out at ~4 %
+// and the owner read a running light as one that had not started
+uint32_t gray = pixels.Color(255, 200, 150);
+#else
 uint32_t gray = pixels.Color(100, 80, 60);
+#endif
 uint32_t red = pixels.Color(255, 0, 0);
 uint32_t green = pixels.Color(0, 255, 0);
 uint32_t blue = pixels.Color(0, 0, 255);
