@@ -11,9 +11,14 @@ over USB keeps that cambox's number (the firmware refuses), so this is for light
 Exit 0 sent, 1 not sent (the reason on stderr), 2 usage.
 """
 import argparse
+import os
 import sys
 
-DEFAULT_HOST = "10.77.9.202"  # strih-snv, where SNV's strih-tally listens (tally.lan on the SNV router)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import obs_fleet_table  # noqa: E402  -- the ONE fleet list (issue 1584): a renumbered strih follows it
+
+# strih-snv, where SNV's strih-tally listens (tally.lan on the SNV router)
+DEFAULT_HOST = obs_fleet_table.fleet_host("strih-snv")
 PORT = 9240
 
 
@@ -33,6 +38,9 @@ def main(argv=None):
     ap.add_argument("camera")
     ap.add_argument("--host", default=DEFAULT_HOST)
     args = ap.parse_args(argv)
+    if not args.host:
+        print("tally-set-id-of: strih-snv is not in the fleet table; pass --host", file=sys.stderr)
+        return 2
     try:
         text = frame(args.letter, args.camera)
     except ValueError as exc:
