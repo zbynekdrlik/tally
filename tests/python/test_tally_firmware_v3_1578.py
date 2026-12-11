@@ -27,7 +27,8 @@ def test_fw_version_matches_the_version_file():
     v = (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip()
     # issue 1587: v4 = the two-board sketch (board= in VERSION / JOIN, the ESP32-S3's stored id); v5 = the
     # light's letter, the letter + number on WiFi, WiFi off on a cambox (owner 11.12.2026)
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "5"
+    # v6: the letter + number blink only for the first 10 s (owner 11.12.2026)
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "6"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():

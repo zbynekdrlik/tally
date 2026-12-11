@@ -110,13 +110,14 @@ def test_an_unassigned_light_is_never_red_or_green():
 
 def test_the_matrix_shows_the_number_then_the_state():
     s = _code()
+    # v6 (owner 11.12.2026): the matrix shows the letter + number (drawIdentity) for IDENT_SHOW_MS, the
+    # ring keeps its red blinks
     blink = _fn(s, "void startBlink(")
-    assert "blink_steps = 2;" in blink and "blink_steps = tally_id * 2;" in blink
+    assert "blink_steps = 1;" in blink and "blink_steps = tally_id * 2;" in blink
     loop = _fn(s, "void loop(")
     i = loop.index("if (blink_steps > 0)")
-    assert "drawNumber(tally_id);" in loop[i:] and "ID_SHOW_MS" in loop[i:]
-    draw = _fn(s, "void drawNumber(")
-    assert "tally_matrix_number(id, cells);" in draw and "drawCells(cells, white);" in draw
+    assert "drawIdentity(currentMillis" in loop[i:] and "IDENT_SHOW_MS" in blink
+    assert "void drawNumber(" not in s   # the number alone is no longer drawn
     cells = _fn(s, "void drawCells(")   # v5: every matrix picture (number, letter) draws through it
     assert "tally_matrix_index(x, y, MATRIX_ROTATION)" in cells and "cappedBrightness(luminance)" in cells
 

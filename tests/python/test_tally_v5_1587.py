@@ -94,9 +94,10 @@ def test_no_letter_is_the_dash(letter):
         assert letter(c) == ["........"] * 3 + ["..####.."] + ["........"] * 4, c
 
 
-def test_the_version_is_5_on_both_sides():
-    assert "#define FW_VERSION 5" in _code()
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "5"
+def test_the_version_is_6_on_both_sides():
+    # v6 (owner 11.12.2026): the identity blink only for 10 s
+    assert "#define FW_VERSION 6" in _code()
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "6"
 
 
 def test_the_letter_is_stored_after_the_v4_bytes_and_set_over_usb_only():
@@ -121,16 +122,27 @@ def test_version_and_join_carry_the_letter():
     assert 'String(" letter=") + light_letter' in join
 
 
-def test_off_a_cambox_the_matrix_blinks_the_letter_and_the_number_in_the_tally_colour():
+def test_the_letter_and_number_blink_only_for_10_s_after_power_on_or_a_new_number():
+    """Owner 11.12.2026 (second answer): "ma blikat iba prvych 10sekund po pripojeni do elektriky"."""
     s = _code()
+    assert "#define IDENT_SHOW_MS 10000" in s
     ident = _fn(s, "void drawIdentity(")
     assert "tally_matrix_letter(light_letter, cells)" in ident and "tally_matrix_number(tally_id, cells)" in ident
     assert "drawCells(cells, color);" in ident and "IDENT_PHASE_MS" in ident
+    blink = _fn(s, "void startBlink(")
+    matrix = blink[:blink.index("#else")]
+    assert "blink_next = millis() + IDENT_SHOW_MS;" in matrix
     loop = _fn(s, "void loop(")
-    i = loop.index("drawIdentity(currentMillis, tally_color);")
-    assert "#if LED_MATRIX" in loop[i - 200:i] and "if (!usb_active)" in loop[i - 120:i]
-    # the lock colour is applied before the picture takes it
-    assert loop.index("tally_color = yellow;") < i
+    b = loop.index("if (blink_steps > 0)")
+    n = loop.index("if( !usb_active && (wifi_status == false")
+    assert b < n
+    ident_calls = [m.start() for m in re.finditer(r"drawIdentity\(", loop)]
+    assert len(ident_calls) == 1 and b < ident_calls[0] < n            # only inside the 10 s window
+    window = loop[b:n]
+    assert "(long)(currentMillis - blink_next) < 0" in window
+    assert "tally_color == gray ? white : tally_color" in window        # a camera on air shows red letters
+    # the power-on and a new number (USB or by letter) both open the window
+    assert "startBlink();" in _fn(s, "void setup(") and "startBlink();" in _fn(s, "void applyId(")
 
 
 def test_a_cambox_on_usb_turns_the_wifi_off_and_silence_turns_it_back_on():
