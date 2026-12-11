@@ -31,7 +31,8 @@ def test_fw_version_matches_the_version_file():
     # v7: the S3 runs cooler (LED cap, 80 MHz, a yielding loop)
     # v8: the CPU stays at 240 MHz (80 MHz corrupted the LED stream with the WiFi on)
     # v9: a reset from the USB host restarts once, so the LEDs start clean
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "9"
+    # v10: a visible idle dot on the matrix
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "10"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():

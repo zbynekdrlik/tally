@@ -94,10 +94,10 @@ def test_no_letter_is_the_dash(letter):
         assert letter(c) == ["........"] * 3 + ["..####.."] + ["........"] * 4, c
 
 
-def test_the_version_is_9_on_both_sides():
+def test_the_version_is_10_on_both_sides():
     # v6 (owner 11.12.2026): the identity blink only for 10 s; v7: the S3 runs cooler
-    assert "#define FW_VERSION 9" in _code()   # v9: a USB reset restarts once
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "9"
+    assert "#define FW_VERSION 10" in _code()   # v10: a visible idle dot on the matrix
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "10"
 
 
 def test_the_letter_is_stored_after_the_v4_bytes_and_set_over_usb_only():
