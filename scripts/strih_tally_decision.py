@@ -150,7 +150,7 @@ SET_NUMBER_HOW = ("send the text `SET-ID-OF <A-Z> <1-99>` over this service's We
 
 
 def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, preview_scene, lamps, now,
-                wanted=None):
+                wanted=None, drivers=None):
     """The `/api/status` body: the service's own health judgement + one tally link per connected lamp,
     + the numbers the owner gave per letter (issue 1587)."""
     links = [_lamp_link(lp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
@@ -164,7 +164,9 @@ def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, pr
     return {"app": app, "version": version, "run_id": run_id, "health": health, "problems": problems,
             "pgm": pgm, "pvw": pvw, "program_scene": program_scene, "preview_scene": preview_scene,
             "obs_connected": obs_connected, "links": links,
-            "wanted": dict(sorted((wanted or {}).items())), "set_number": SET_NUMBER_HOW}
+            "wanted": dict(sorted((wanted or {}).items())), "set_number": SET_NUMBER_HOW,
+            # each letter's LAST-SEEN driver, also for a light that is off now (dcontroller#246)
+            "drivers": dict(sorted((drivers or {}).items()))}
 
 
 # --- issue 1578 v3: the light list, duplicate ids, the OTA update ----------------------------------
@@ -231,6 +233,14 @@ def wanted_text(wanted, fields):
     if fields.get("id") == wanted[letter]:
         return None
     return f"SET-ID-OF {letter} {wanted[letter]}"
+
+
+def driver_of(fields):
+    """A JOIN's driver for the owner's table (issue 1587): cambox (src=usb, a cambox sets its number) or
+    wifi (any other source); None without a letter or a source."""
+    if fields.get("letter") is None or fields.get("src") is None:
+        return None
+    return "cambox" if fields["src"] == "usb" else "wifi"
 
 
 def light_board(light):

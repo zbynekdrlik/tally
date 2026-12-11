@@ -282,16 +282,38 @@ def load_wanted(path):
     return wanted
 
 
-def save_wanted(path, wanted):
-    """Write the wishes atomically (a temp file + rename); a failure is logged, the wish stays in memory."""
+def save_json_table(path, table, what):
+    """Write a letter table atomically (a temp file + rename); a failure is logged, the table stays in memory."""
     tmp = f"{path}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(dict(sorted(wanted.items())), f)
+            json.dump(dict(sorted(table.items())), f)
             f.write("\n")
         os.replace(tmp, path)
     except OSError as exc:
-        LOG.warning("tally wishes not saved to %s (%s): kept until the next restart only", path, exc)
+        LOG.warning("%s not saved to %s (%s): kept until the next restart only", what, path, exc)
+
+
+def save_wanted(path, wanted):
+    save_json_table(path, wanted, "tally wishes")
+
+
+def load_drivers(path):
+    """Each letter's last-seen driver from `path` (issue 1587); {} when there is none yet. A broken file is
+    logged and skipped; only A-Z -> cambox / wifi entries are kept."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        LOG.warning("tally drivers %s unreadable (%s): starting with none", path, exc)
+        return {}
+    if not isinstance(raw, dict):
+        LOG.warning("tally drivers %s is not a letter -> driver table: starting with none", path)
+        return {}
+    return {k: v for k, v in raw.items()
+            if isinstance(k, str) and len(k) == 1 and "A" <= k <= "Z" and v in ("cambox", "wifi")}
 
 
 class Tally:
@@ -315,6 +337,10 @@ class Tally:
         # wanted_path (the unit's StateDirectory) so a restart before that light comes on keeps it
         self.wanted_path = wanted_path
         self.wanted = load_wanted(wanted_path) if wanted_path else {}
+        # letter -> its last JOIN's driver (cambox / wifi), next to the wishes (drivers.json): the owner's
+        # table needs it for a light that is off too (dcontroller#246)
+        self.drivers_path = os.path.join(os.path.dirname(wanted_path), "drivers.json") if wanted_path else None
+        self.drivers = load_drivers(self.drivers_path) if self.drivers_path else {}
         self.run_id = f"{os.getpid()}-{int(time.time())}"
         self._locks = {}
         self._ignored = set()
@@ -427,6 +453,13 @@ class Tally:
                         if "letter" in fields:  # v5 (issue 1587): the light's own letter
                             self.lights[conn]["letter"] = fields["letter"]
                     self._check_duplicates()
+                    driver = decision.driver_of(fields)
+                    if driver and not decision.is_bridge(name) and self.drivers.get(fields["letter"]) != driver:
+                        LOG.info("light %s is driven by %s now (was %s)", fields["letter"], driver,
+                                 self.drivers.get(fields["letter"]) or "unknown")
+                        self.drivers[fields["letter"]] = driver
+                        if self.drivers_path:
+                            save_json_table(self.drivers_path, self.drivers, "tally drivers")
                     owed = decision.wanted_text(self.wanted, fields)
                     if owed and not decision.is_bridge(name):
                         LOG.info("%s -> %s %s (it joined with id=%s)", owed, name, peer, fields.get("id"))
@@ -474,7 +507,8 @@ class Tally:
             lamps.append({"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, []),
                           **{k: light[k] for k in ("letter", "src", "board", "fw") if k in light}})
         return decision.status_json("strih-tally", _version(), self.run_id, self.obs_connected, pgm, pvw,
-                                    self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted)
+                                    self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted,
+                                    drivers=self.drivers)
 
     def process_request(self, conn, request):
         path = request.path.split("?", 1)[0]
