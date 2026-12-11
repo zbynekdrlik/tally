@@ -198,6 +198,29 @@ def parse_join(text):
     return host, fields
 
 
+_SET_ID_OF = re.compile(r"^SET-ID-OF ([ABCDEFGHIJKLMNOPQRSTUVWXYZ]) ([0-9]{1,2})$")
+
+
+def parse_set_id_of(text):
+    """`SET-ID-OF <A-Z> <1..99>` -> (letter, n), else None (the firmware's own rule, issue 1587)."""
+    m = _SET_ID_OF.match(text or "")
+    if not m or not 1 <= int(m.group(2)) <= 99:
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def wanted_text(wanted, fields):
+    """The SET-ID-OF a JOINing light still needs (issue 1587, owner 11.12.2026): the last number the owner
+    gave its letter, when it is on WiFi on another number. A cambox's light (src=usb) keeps the cambox's
+    number; a light without a letter or already on the number gets None."""
+    letter = fields.get("letter")
+    if letter is None or letter not in wanted or fields.get("src") == "usb":
+        return None
+    if fields.get("id") == wanted[letter]:
+        return None
+    return f"SET-ID-OF {letter} {wanted[letter]}"
+
+
 def light_board(light):
     """A light's board: its JOIN board=, else esp8266 (every light before firmware v4 is one)."""
     return light.get("board") or "esp8266"

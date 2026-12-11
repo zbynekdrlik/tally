@@ -276,6 +276,7 @@ class Tally:
         self.clients = set()
         self.joined = {}
         self.join_times = {}   # JOIN name -> monotonic connect times (issue 1579 flap warn)
+        self.wanted = {}       # letter -> the camera the owner last gave it (issue 1587), for a light off then
         self.run_id = f"{os.getpid()}-{int(time.time())}"
         self._locks = {}
         self._ignored = set()
@@ -359,6 +360,12 @@ class Tally:
                         self._ignored.add(conn)
                         LOG.info("client %s sent a non-tally text, not relayed (logged once): %.40r", peer, text)
                     continue
+                if command == "SET-ID-OF":
+                    wish = decision.parse_set_id_of(text)
+                    if wish:
+                        self.wanted[wish[0]] = wish[1]
+                        LOG.info("WANT light %s -> camera %d (from %s); sent to a light with that letter when it joins",
+                                 wish[0], wish[1], peer)
                 if command == "JOIN":
                     host, fields = decision.parse_join(text)
                     name = clean_name(host)
@@ -380,6 +387,10 @@ class Tally:
                         if "letter" in fields:  # v5 (issue 1587): the light's own letter
                             self.lights[conn]["letter"] = fields["letter"]
                     self._check_duplicates()
+                    owed = decision.wanted_text(self.wanted, fields)
+                    if owed and not decision.is_bridge(name):
+                        LOG.info("%s -> %s %s (it joined with id=%s)", owed, name, peer, fields.get("id"))
+                        await self._send_one(conn, [owed])
                 await self.send_all([text], exclude=conn)
         except Exception as exc:  # noqa: BLE001 -- a broken (or oversized-frame) client is just gone
             LOG.info("client %s read error: %s", peer, exc)
@@ -410,6 +421,7 @@ class Tally:
             "tallies": sorted(f"{self._peer(c)} {n}" for c, n in self.joined.items()),
             "lights": sorted(self.lights.values(), key=lambda lt: (lt["name"], lt["ip"])),
             "duplicate_ids": {str(n): names for n, names in sorted(self.dups.items())},
+            "wanted": dict(sorted(self.wanted.items())),
             "firmware": read_target(self.firmware_dir)[0],
         }
 
