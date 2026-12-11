@@ -63,7 +63,7 @@
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 5
+#define FW_VERSION 6
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -182,10 +182,11 @@ int boot_id = 0;
 bool id_from_usb = false;
 bool id_from_store = false;
 // the id shown non-blocking at power-on and whenever SET-ID changes it: the ring blinks it in red,
-// the matrix draws the number for ID_SHOW_MS (loop() runs both)
+// the matrix alternates the light's letter and its number for IDENT_SHOW_MS (loop() runs both; owner
+// 11.12.2026: "ma blikat iba prvych 10sekund po pripojeni do elektriky")
 int blink_steps = 0;
 unsigned long blink_next = 0;
-#define ID_SHOW_MS 3000
+#define IDENT_SHOW_MS 10000
 
 bool io_status = false;
 bool wifi_status = false;
@@ -268,15 +269,10 @@ void drawCells(const uint8_t cells[TALLY_MATRIX_N], uint32_t color) {
   signal_color = 1; // not a real colour: the next state is drawn again
 }
 
-void drawNumber(int id) {
-  uint8_t cells[TALLY_MATRIX_N];
-  tally_matrix_number(id, cells);
-  drawCells(cells, white);
-}
-
-// issue 1587 (owner 11.12.2026: "ked su na wifi ... blikalo pismeno a na ake cislo je nastavene ...
-// A1A1A1"): off a cambox the matrix alternates the light's letter and its camera number, in the tally
-// colour (red = program, green = preview, the dim idle colour otherwise); redrawn only on a change.
+// issue 1587 (owner 11.12.2026: "blikalo pismeno a na ake cislo je nastavene ... A1A1A1", then "iba prvych
+// 10sekund po pripojeni do elektriky"): for IDENT_SHOW_MS after power-on or a new number the matrix
+// alternates the light's letter and its camera number, white, or red / green when the camera is on air;
+// redrawn only on a change.
 void drawIdentity(unsigned long now, uint32_t color) {
   int phase = (int)((now / IDENT_PHASE_MS) % 2);
   if (phase == ident_phase && color == ident_color && signal_color == 1) return;
@@ -349,11 +345,13 @@ String joinText() {
 
 void startBlink() {
 #if LED_MATRIX
-  blink_steps = 2; // draw the number, then hold it ID_SHOW_MS
+  blink_steps = 1; // the letter + number until blink_next
+  blink_next = millis() + IDENT_SHOW_MS;
+  ident_phase = -1;
 #else
   blink_steps = tally_id * 2;
-#endif
   blink_next = millis();
+#endif
 }
 
 // issue 1587: the ESP32-S3 keeps its SET-ID over a power-on (it has no DIP switches); written only
@@ -875,22 +873,24 @@ void loop() {
 
   // issue 1578 v3: the id (power-on, a SET-ID change) is shown before any other state
   if (blink_steps > 0) {
-    if ((long)(currentMillis - blink_next) >= 0) {
 #if LED_MATRIX
-      if (blink_steps == 2) drawNumber(tally_id); // issue 1587: the number, held ID_SHOW_MS
-      blink_next = currentMillis + ID_SHOW_MS;
+    // issue 1587: the letter + number until the window closes, then the plain tally
+    if ((long)(currentMillis - blink_next) < 0) {
+      drawIdentity(currentMillis, tally_color == gray ? white : tally_color);
+      return;
+    }
+    blink_steps = 0;
+    signal_color = 1; // not a real colour: the next state is drawn again
 #else
+    if ((long)(currentMillis - blink_next) >= 0) {
       bool on = (blink_steps % 2) == 0;
       if (on) doSignal(red, R_DOT); else doSignal(black);
       blink_next = currentMillis + (on ? 100 : 400);
-#endif
       blink_steps--;
-      if (blink_steps == 0) {
-        signal_color = 1; // not a real colour: the next state is drawn again
-        ident_phase = -1; // and the WiFi-mode picture too
-      }
+      if (blink_steps == 0) signal_color = 1; // not a real colour: the next state is drawn again
     }
     return;
+#endif
   }
 
   if( !usb_active && (wifi_status == false || io_status == false || atem_status == false) ){
@@ -933,12 +933,6 @@ void loop() {
       if(tally_locked){
         tally_color = yellow;
       }
-#if LED_MATRIX
-      if (!usb_active) { // issue 1587: off a cambox the matrix says which light it is and its number
-        drawIdentity(currentMillis, tally_color);
-        return;
-      }
-#endif
        // How much time has passed, accounting for rollover with subtraction!
        if ((unsigned long)(currentMillis - previousMillis) >= interval) {
           if( tally_color == gray ){
