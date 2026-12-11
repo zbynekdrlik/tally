@@ -135,13 +135,24 @@ def _lamp_link(lamp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
         detail = f"preview · {preview_scene}"
     else:
         detail = "off"
+    src = lamp.get("src")
     return {"id": lamp["name"], "to": f"cam{n}" if n is not None else None, "kind": "tally",
             "direction": "down", "health": "warn" if problems else "ok", "problems": problems,
-            "detail": detail, "ip": lamp["ip"]}
+            "detail": detail, "ip": lamp["ip"],
+            # issue 1587: the owner's table -- the light's letter, board, firmware, and who sets its number
+            "letter": lamp.get("letter"), "board": lamp.get("board"), "fw": lamp.get("fw"),
+            "driven_by": None if src is None else ("cambox" if src == "usb" else "wifi")}
 
 
-def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, preview_scene, lamps, now):
-    """The `/api/status` body: the service's own health judgement + one tally link per connected lamp."""
+SET_NUMBER_HOW = ("send the text `SET-ID-OF <A-Z> <1-99>` over this service's WebSocket (port 9240); the light "
+                  "with that letter takes the number when it is on WiFi (now, or when it next joins); a light a "
+                  "cambox drives keeps the cambox's number")
+
+
+def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, preview_scene, lamps, now,
+                wanted=None):
+    """The `/api/status` body: the service's own health judgement + one tally link per connected lamp,
+    + the numbers the owner gave per letter (issue 1587)."""
     links = [_lamp_link(lp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
              for lp in sorted(lamps, key=lambda x: x["name"])]
     problems = []
@@ -152,7 +163,8 @@ def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, pr
     health = "bad" if not obs_connected else ("warn" if problems else "ok")
     return {"app": app, "version": version, "run_id": run_id, "health": health, "problems": problems,
             "pgm": pgm, "pvw": pvw, "program_scene": program_scene, "preview_scene": preview_scene,
-            "obs_connected": obs_connected, "links": links}
+            "obs_connected": obs_connected, "links": links,
+            "wanted": dict(sorted((wanted or {}).items())), "set_number": SET_NUMBER_HOW}
 
 
 # --- issue 1578 v3: the light list, duplicate ids, the OTA update ----------------------------------

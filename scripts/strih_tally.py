@@ -428,10 +428,13 @@ class Tally:
     def status_json(self):
         """The rig-service `/api/status` (issue 1579, airuleset rules/av-rig-services.md)."""
         pgm, pvw = self.state or (0, 0)
-        lamps = [{"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, [])}
-                 for c, n in self.joined.items()]
+        lamps = []
+        for c, n in self.joined.items():
+            light = self.lights.get(c, {})
+            lamps.append({"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, []),
+                          **{k: light[k] for k in ("letter", "src", "board", "fw") if k in light}})
         return decision.status_json("strih-tally", _version(), self.run_id, self.obs_connected, pgm, pvw,
-                                    self.program, self.preview, lamps, time.monotonic())
+                                    self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted)
 
     def process_request(self, conn, request):
         path = request.path.split("?", 1)[0]
