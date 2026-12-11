@@ -24,10 +24,11 @@ def keeper(target=3, cam=4, conf=None):
 
 
 def test_parse_version_reads_v2_and_v3_lines():
-    # issue 1587: + board, esp8266 for every light before v4
-    assert ct.parse_version(V2) == {"fw": 2, "wifi": "set", "id": 3, "src": "dip", "ota": "none", "board": "esp8266"}
+    # issue 1587: + board, esp8266 for every light before v4; + letter, None before v5
+    assert ct.parse_version(V2) == {"fw": 2, "wifi": "set", "id": 3, "src": "dip", "ota": "none", "board": "esp8266",
+                                    "letter": None}
     assert ct.parse_version(V3 + "\r") == {"fw": 3, "wifi": "set", "id": 4, "src": "usb", "ota": "set",
-                                           "board": "esp8266"}
+                                           "board": "esp8266", "letter": None}
     assert ct.parse_version("[link] wifi=up") is None
     assert ct.parse_version("VERSION x wifi=set id=1") is None
 
