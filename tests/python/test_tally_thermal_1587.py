@@ -56,7 +56,22 @@ def test_the_link_line_carries_the_chip_temperature_on_the_s3():
     assert "temperatureRead()" in link and "temp=" in link
 
 
-def test_the_version_is_8():
+def test_the_version_is_9():
     s = SKETCH.read_text()
-    assert "#define FW_VERSION 8" in s
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "8"
+    assert "#define FW_VERSION 9" in s
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "9"
+
+
+def test_a_reset_from_the_usb_host_restarts_once_so_the_leds_start_clean():
+    """v9 (owner 11.12.2026: "preco po tvojom nahrati nezacne tallycko bezat ale musim ho odpojit
+    pripojit"): esptool's reset after a flash (and a cambox update) is a reset from the USB peripheral,
+    not a power-on: the program ran (it answered VERSION) but the matrix stayed frozen until a power
+    cycle. The first thing setup does on such a reset is one software restart, which resets the
+    peripherals; the boot line names the reset reason."""
+    setup = _fn(_code(), "void setup(")
+    i = setup.index("esp_reset_reason()")
+    assert "#if !defined(ESP8266)" in setup[:i]
+    assert i < setup.index("pixels.begin();")            # before any LED is touched
+    head = setup[i:i + 300]
+    assert "ESP_RST_USB" in head and "ESP_RST_JTAG" in head and "esp_restart();" in head
+    assert "reset=%d" in _code()                         # the boot line names it
