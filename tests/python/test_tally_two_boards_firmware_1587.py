@@ -54,10 +54,13 @@ def test_the_sketch_builds_for_exactly_the_two_boards():
 def test_the_per_board_constants():
     old, new = _board_blocks()
     for line in ('#define BOARD_NAME "esp8266"', "#define LED_PIN 0 ", "#define NUMPIXELS 7 ",
-                 "#define HAS_DIP 1", "#define LED_MATRIX 0", "#define BRIGHTNESS_CAP 255"):
+                 "#define LED_TYPE (NEO_GRB + NEO_KHZ800)", "#define HAS_DIP 1", "#define LED_MATRIX 0",
+                 "#define BRIGHTNESS_CAP 255"):
         assert line in old, line
+    # the owner's read of the first delivered board (11.12.2026): with NEO_GRB red and green were
+    # swapped, so the S3 matrix's WS2812 take RGB order
     for line in ('#define BOARD_NAME "esp32s3"', "#define LED_PIN 14", "#define NUMPIXELS 64",
-                 "#define LED_TYPE (NEO_GRB + NEO_KHZ800)", "#define MATRIX_ROTATION 0", "#define HAS_DIP 0",
+                 "#define LED_TYPE (NEO_RGB + NEO_KHZ800)", "#define MATRIX_ROTATION 0", "#define HAS_DIP 0",
                  "#define LED_MATRIX 1"):
         assert line in new, line
     # Waveshare: "the LED brightness should not be set too high"; its demos use 40..60 of 255
