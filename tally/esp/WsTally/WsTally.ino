@@ -64,7 +64,7 @@
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 8
+#define FW_VERSION 9
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -727,6 +727,14 @@ void parseMessage( uint8_t * payload ){
 }
 
 void setup() {
+#if !defined(ESP8266)
+  // issue 1587 v9 (owner 11.12.2026: "po tvojom nahrati nezacne tallycko bezat ale musim ho odpojit
+  // pripojit"): the reset esptool does after a flash -- and a cambox update -- comes from the USB
+  // peripheral, not a power-on; the program ran, but the matrix stayed frozen until a power cycle. One
+  // software restart resets the peripherals, so the LEDs start clean (it reports ESP_RST_SW, no loop).
+  esp_reset_reason_t boot_reset = esp_reset_reason();
+  if (boot_reset == ESP_RST_USB || boot_reset == ESP_RST_JTAG) esp_restart();
+#endif
   pixels.begin(); // INITIALIZE NeoPixel pixel object (REQUIRED)
 
 	USE_SERIAL.begin(115200);
@@ -796,6 +804,9 @@ void setup() {
   startBlink(); // the id (red blinks / the number), non-blocking: loop() runs it
 
     USE_SERIAL.print( "TALLY ID: " ); USE_SERIAL.println( tally_id );
+#if !defined(ESP8266)
+    USE_SERIAL.printf("[boot] reset=%d (1 power-on, 3 software, 21 USB)\n", (int)boot_reset);
+#endif
     reportVersion();
     //strcpy(watch_id, id.c_str());
 
