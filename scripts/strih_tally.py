@@ -259,9 +259,44 @@ def clean_name(raw):
     return "".join(ch for ch in raw if ch.isprintable()).strip()[:JOIN_NAME_MAX]
 
 
+def load_wanted(path):
+    """The owner's numbers per letter from `path` (issue 1587); {} when there is no file yet. A broken
+    file is logged and skipped -- the relay always starts. Only A-Z -> 1..99 entries are kept."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        LOG.warning("tally wishes %s unreadable (%s): starting with none", path, exc)
+        return {}
+    if not isinstance(raw, dict):
+        LOG.warning("tally wishes %s is not a letter -> camera table: starting with none", path)
+        return {}
+    wanted = {}
+    for k, v in raw.items():
+        wish = decision.parse_set_id_of(f"SET-ID-OF {k} {v}") if isinstance(v, int) else None
+        if wish:
+            wanted[wish[0]] = wish[1]
+    LOG.info("tally wishes from %s: %s", path, " ".join(f"{k}={v}" for k, v in sorted(wanted.items())) or "none")
+    return wanted
+
+
+def save_wanted(path, wanted):
+    """Write the wishes atomically (a temp file + rename); a failure is logged, the wish stays in memory."""
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dict(sorted(wanted.items())), f)
+            f.write("\n")
+        os.replace(tmp, path)
+    except OSError as exc:
+        LOG.warning("tally wishes not saved to %s (%s): kept until the next restart only", path, exc)
+
+
 class Tally:
     def __init__(self, obs_url, resend_s=10.0, obs_loss_s=10.0, retry_s=2.0, firmware_dir=FIRMWARE_DIR,
-                 ota_password="", ota_port=OTA_HOST_PORT):
+                 ota_password="", ota_port=OTA_HOST_PORT, wanted_path=None):
         self.obs_url = obs_url
         self.firmware_dir = firmware_dir
         self.ota_password = ota_password
@@ -276,7 +311,10 @@ class Tally:
         self.clients = set()
         self.joined = {}
         self.join_times = {}   # JOIN name -> monotonic connect times (issue 1579 flap warn)
-        self.wanted = {}       # letter -> the camera the owner last gave it (issue 1587), for a light off then
+        # letter -> the camera the owner last gave it (issue 1587), for a light off then; kept in
+        # wanted_path (the unit's StateDirectory) so a restart before that light comes on keeps it
+        self.wanted_path = wanted_path
+        self.wanted = load_wanted(wanted_path) if wanted_path else {}
         self.run_id = f"{os.getpid()}-{int(time.time())}"
         self._locks = {}
         self._ignored = set()
@@ -364,6 +402,8 @@ class Tally:
                     wish = decision.parse_set_id_of(text)
                     if wish:
                         self.wanted[wish[0]] = wish[1]
+                        if self.wanted_path:
+                            save_wanted(self.wanted_path, self.wanted)
                         LOG.info("WANT light %s -> camera %d (from %s); sent to a light with that letter when it joins",
                                  wish[0], wish[1], peer)
                 if command == "JOIN":
@@ -670,8 +710,10 @@ async def _run(args):
     conf = args.conf
     if conf is None and os.environ.get("CREDENTIALS_DIRECTORY"):
         conf = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "tally-wifi")
+    state_dir = os.environ.get("STATE_DIRECTORY")   # the unit's StateDirectory=strih-tally (issue 1587)
     tally = Tally(args.obs, resend_s=args.resend_s, obs_loss_s=args.obs_loss_s, retry_s=args.retry_s,
-                  firmware_dir=args.firmware_dir, ota_password=read_ota_password(conf) if conf else "")
+                  firmware_dir=args.firmware_dir, ota_password=read_ota_password(conf) if conf else "",
+                  wanted_path=os.path.join(state_dir, "wanted.json") if state_dir else None)
     LOG.info("tally firmware %s: v%s, OTA password %s", args.firmware_dir, read_target(args.firmware_dir)[0],
              "set" if tally.ota_password else "none (no OTA updates)")
     server = await tally.start_server(args.host, args.port)
