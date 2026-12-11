@@ -230,9 +230,12 @@ def parse_version(line):
     if f.get("wifi") not in ("set", "none") or not re.fullmatch(r"[0-9]+", f.get("id", "")):
         return None
     board = f.get("board", "")
+    letter = f.get("letter", "")
     return {"fw": int(m.group(1)), "wifi": f["wifi"], "id": int(f["id"]),
             "src": f.get("src") or "dip", "ota": "set" if f.get("ota") == "set" else "none",
-            "board": board if re.fullmatch(r"[a-z0-9]{1,16}", board) else "esp8266"}
+            "board": board if re.fullmatch(r"[a-z0-9]{1,16}", board) else "esp8266",
+            # v5 (issue 1587): the light's own letter, A-Z; '-' or absent = none
+            "letter": letter if re.fullmatch(r"[ABCDEFGHIJKLMNOPQRSTUVWXYZ]", letter) else None}
 
 
 def camera_id(hostname):
@@ -307,6 +310,9 @@ class Keeper:
         self.tally_known = False  # a TALLY-PGM/PVW frame arrived since the relay (re)connected
         self.fail_at = {}        # device -> monotonic time of its last failed flash
         self.flash_pending_check = None  # the version a just-finished flash must show (kept over a reopen)
+        # issue 1587: the letter a light reported before this cambox flashed it (the S3's merged image
+        # clears its NVS); sent back once the updated light reports none
+        self.carry_letter = None
         self.reset(0.0)
 
     def reset(self, now, chip=None):
@@ -391,6 +397,7 @@ class Keeper:
         return None
 
     def flash_done(self, dev, ok, now):
+        self.carry_letter = self.info.get("letter") if ok and self.info else None
         self.reset(now)
         if ok:
             self.flash_pending_check = self.target
@@ -432,6 +439,11 @@ class Keeper:
         if secret:
             self.reask()
             return out
+        if self.carry_letter is not None:
+            letter, self.carry_letter = self.carry_letter, None
+            if self.info.get("letter") is None and self.info["fw"] >= 5:
+                self.reask()
+                return [b"SET-LETTER %s\n" % letter.encode()]
         if self.cam_id is not None and self.info["fw"] >= 3:
             if self.id_at is None or now - self.id_at >= SET_ID_EVERY_S:
                 out.append(b"SET-ID %d\n" % self.cam_id)
