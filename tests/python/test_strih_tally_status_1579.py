@@ -58,3 +58,25 @@ def test_obs_gone_is_bad_and_every_lamp_is_off():
 def test_a_lamp_without_a_camera_id_has_no_target():
     st = _status(lamps=[_lamp("ESP Tally")])
     assert st["links"][0]["to"] is None and st["links"][0]["health"] == "warn"
+
+
+def test_a_lettered_lamp_carries_its_letter_board_and_who_drives_it():
+    """issue 1587 (owner 11.12.2026: a place to set which letter shows which camera): dcontroller draws
+    the table from /api/status, so each link names the light's letter, board, firmware and whether a
+    cambox drives it (USB) or it runs on WiFi; the status lists the numbers the owner gave per letter
+    and how to send one."""
+    lamps = [dict(_lamp("ESP-412110-3"), letter="B", src="nvs", board="esp32s3", fw=10),
+             dict(_lamp("ESP-411838-2", "10.77.9.171"), letter="A", src="usb", board="esp32s3", fw=10),
+             _lamp("ESP-61B812-1", "10.77.9.72")]
+    st = _status(lamps=lamps, wanted={"B": 3, "C": 4})
+    links = {l["id"]: l for l in st["links"]}
+    assert links["ESP-412110-3"]["letter"] == "B" and links["ESP-412110-3"]["driven_by"] == "wifi"
+    assert links["ESP-412110-3"]["board"] == "esp32s3" and links["ESP-412110-3"]["fw"] == 10
+    assert links["ESP-411838-2"]["driven_by"] == "cambox"
+    assert links["ESP-61B812-1"]["letter"] is None and links["ESP-61B812-1"]["driven_by"] is None
+    assert st["wanted"] == {"B": 3, "C": 4}
+    assert "SET-ID-OF <A-Z> <1-99>" in st["set_number"]
+
+
+def test_the_status_without_wishes_has_an_empty_table():
+    assert _status()["wanted"] == {}
