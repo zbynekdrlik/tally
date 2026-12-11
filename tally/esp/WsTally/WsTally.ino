@@ -64,7 +64,7 @@
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 7
+#define FW_VERSION 8
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -731,8 +731,8 @@ void setup() {
 
 	USE_SERIAL.begin(115200);
 #if !defined(ESP8266)
-  // issue 1587 v7: 80 MHz is plenty for the WebSocket, the LEDs and the WiFi, and much cooler than 240
-  setCpuFrequencyMhz(80);
+  // issue 1587 v8: the CPU stays at 240 MHz -- at 80 MHz with the WiFi on, the 64-pixel stream (refilled
+  // by interrupt) came out corrupted on board B: scrambled glyphs at full brightness
   // issue 1587: on a charger nobody reads the USB port; the log must never block the loop
   USE_SERIAL.setTxTimeoutMs(0);
 #endif
