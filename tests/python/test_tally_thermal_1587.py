@@ -36,11 +36,12 @@ def test_the_s3_led_cap_is_lower():
     assert cap <= 24, cap   # full red on 64 LEDs <= 64 x 20 mA x 24/255 = 120 mA
 
 
-def test_the_s3_cpu_runs_at_80_mhz():
-    setup = _fn(_code(), "void setup(")
-    i = setup.index("setCpuFrequencyMhz(80);")
-    assert "#if !defined(ESP8266)" in setup[:i]
-    assert i < setup.index("wifiStation();")   # before the radio starts
+def test_the_s3_cpu_is_never_slowed_below_240_mhz():
+    """v8 (board B, 11.12.2026): at 80 MHz with the WiFi on, the 64-pixel stream (refilled by interrupt)
+    came out corrupted -- scrambled glyphs at full brightness -- while a 240 MHz probe on the same board
+    drew the expected pixels (owner's read: "1"). The heat is cut by the LED cap, the yielding loop and
+    the radio off on a cambox, never by the CPU clock."""
+    assert "setCpuFrequencyMhz(" not in _code()
 
 
 def test_the_s3_loop_yields_every_pass():
@@ -55,7 +56,7 @@ def test_the_link_line_carries_the_chip_temperature_on_the_s3():
     assert "temperatureRead()" in link and "temp=" in link
 
 
-def test_the_version_is_7():
+def test_the_version_is_8():
     s = SKETCH.read_text()
-    assert "#define FW_VERSION 7" in s
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "7"
+    assert "#define FW_VERSION 8" in s
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "8"

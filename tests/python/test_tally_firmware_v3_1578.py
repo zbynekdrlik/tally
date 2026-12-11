@@ -29,7 +29,8 @@ def test_fw_version_matches_the_version_file():
     # light's letter, the letter + number on WiFi, WiFi off on a cambox (owner 11.12.2026)
     # v6: the letter + number blink only for the first 10 s (owner 11.12.2026)
     # v7: the S3 runs cooler (LED cap, 80 MHz, a yielding loop)
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "7"
+    # v8: the CPU stays at 240 MHz (80 MHz corrupted the LED stream with the WiFi on)
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "8"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
