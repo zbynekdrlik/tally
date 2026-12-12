@@ -259,20 +259,37 @@ def clean_name(raw):
     return "".join(ch for ch in raw if ch.isprintable()).strip()[:JOIN_NAME_MAX]
 
 
-def load_wanted(path):
-    """The owner's numbers per letter from `path` (issue 1587); {} when there is no file yet. A broken
-    file is logged and skipped -- the relay always starts. Only A-Z -> 1..99 entries are kept."""
+def read_table(path, what, shape):
+    """The JSON object in `path`; {} when there is no file yet. A broken file (not JSON, not an object)
+    is logged and renamed to `<path>.bad`, so the next save cannot overwrite it -- the relay always
+    starts (issue 1587 review)."""
     try:
         with open(path, encoding="utf-8") as f:
             raw = json.load(f)
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        LOG.warning("tally wishes %s unreadable (%s): starting with none", path, exc)
-        return {}
+        return set_aside(path, what, f"unreadable ({exc})")
     if not isinstance(raw, dict):
-        LOG.warning("tally wishes %s is not a letter -> camera table: starting with none", path)
+        return set_aside(path, what, f"is not a {shape} table")
+    return raw
+
+
+def set_aside(path, what, why):
+    bad = f"{path}.bad"
+    try:
+        os.replace(path, bad)
+    except OSError as exc:
+        LOG.warning("%s %s %s: starting with none (not kept aside: %s)", what, path, why, exc)
         return {}
+    LOG.warning("%s %s %s: starting with none, the file kept as %s", what, path, why, bad)
+    return {}
+
+
+def load_wanted(path):
+    """The owner's numbers per letter from `path` (issue 1587); {} when there is no file yet. A broken
+    file is kept aside (`read_table`). Only A-Z -> 1..99 entries are kept."""
+    raw = read_table(path, "tally wishes", "letter -> camera")
     wanted = {}
     for k, v in raw.items():
         wish = decision.parse_set_id_of(f"SET-ID-OF {k} {v}") if isinstance(v, int) else None
@@ -289,6 +306,8 @@ def save_json_table(path, table, what):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(sorted(table.items())), f)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())  # on disk before the rename: a power cut never leaves an empty table
         os.replace(tmp, path)
     except OSError as exc:
         LOG.warning("%s not saved to %s (%s): kept until the next restart only", what, path, exc)
@@ -300,18 +319,8 @@ def save_wanted(path, wanted):
 
 def load_drivers(path):
     """Each letter's last-seen driver from `path` (issue 1587); {} when there is none yet. A broken file is
-    logged and skipped; only A-Z -> cambox / wifi entries are kept."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError) as exc:
-        LOG.warning("tally drivers %s unreadable (%s): starting with none", path, exc)
-        return {}
-    if not isinstance(raw, dict):
-        LOG.warning("tally drivers %s is not a letter -> driver table: starting with none", path)
-        return {}
+    kept aside (`read_table`); only A-Z -> cambox / wifi entries are kept."""
+    raw = read_table(path, "tally drivers", "letter -> driver")
     return {k: v for k, v in raw.items()
             if isinstance(k, str) and len(k) == 1 and "A" <= k <= "Z" and v in ("cambox", "wifi")}
 

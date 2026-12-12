@@ -212,12 +212,12 @@ def parse_join(text):
     return host, fields
 
 
-_SET_ID_OF = re.compile(r"^SET-ID-OF ([ABCDEFGHIJKLMNOPQRSTUVWXYZ]) ([0-9]{1,2})$")
+_SET_ID_OF = re.compile(r"SET-ID-OF ([ABCDEFGHIJKLMNOPQRSTUVWXYZ]) ([0123456789]{1,2})")
 
 
 def parse_set_id_of(text):
     """`SET-ID-OF <A-Z> <1..99>` -> (letter, n), else None (the firmware's own rule, issue 1587)."""
-    m = _SET_ID_OF.match(text or "")
+    m = _SET_ID_OF.fullmatch(text or "")  # `$` alone also matched before a trailing newline
     if not m or not 1 <= int(m.group(2)) <= 99:
         return None
     return m.group(1), int(m.group(2))
