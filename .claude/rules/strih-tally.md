@@ -310,6 +310,10 @@ the code keeps:
 - A light takes firmware from the venue boxes: strih OTA over WiFi, its cambox over USB. A broken light
   plugged into a cambox is recovered from the image already on the cambox. Only a NEW image must reach
   strih + the camboxes.
+- **Reaching the away rig is remoteos's job, not camera-box's** (owner 12.12.2026: "nemalo by to byt
+  transparentne ... ty sa o to vobec nemas starat"): zbynekdrlik/remoteos-mcp#170 makes the fleet gateway
+  reach the SNV rig behind companion-snv. The ssh rule below is camera-box's INTERIM for its own headless
+  ssh scripts only; delete it from dev1's `~/.ssh/config` once remoteos-mcp#170 is live.
 - dev1 stays home. The rig keeps 10.77.9.x, the same /23 as dev1's own church LAN, so a direct ssh would
   look for the boxes on the church LAN. companion-snv travels with the rig (owner 12.12.2026) and is
   reachable on its tailscale address: dev1's `~/.ssh/config` sends ssh to strih, stream and cam1-7
