@@ -319,7 +319,8 @@ the code keeps:
   reachable on its tailscale address: dev1's `~/.ssh/config` sends ssh to strih, stream and cam1-7
   through it (`ProxyJump newlevel@100.122.204.47`) whenever the box does not answer :22 directly
   (`Match host ... !exec "nc -z -w 2 %h 22 >/dev/null 2>&1"`; the probe must stay silent, scripts parse
-  ssh's stderr). Check with `ssh -G 10.77.9.202 | grep -i proxyjump`.
-- Proven 12.12.2026 by forcing the probe to fail: `sshpass ... ssh newlevel@10.77.9.202` landed on
-  strih-snv from 10.77.9.25 (companion-snv); `-J newlevel@100.122.204.47 root@10.77.9.67` reached CAM7.
+  ssh's stderr). Check with `ssh -G <strih address> | grep -i proxyjump` (the address from the fleet
+  table, `obs_fleet_host strih-snv`).
+- Proven 12.12.2026 by forcing the probe to fail: an ssh to strih-snv landed there from companion-snv's
+  LAN address, and the same jump reached CAM7.
 - Over mobile data keep transfers small (a firmware image, scripts); never video.
