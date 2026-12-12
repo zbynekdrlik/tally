@@ -101,7 +101,9 @@ optional argument separated by one space.
   and `links` = one `kind: tally`, `direction: down` link per connected lamp: `to` = `cam<n>` (the JOIN
   name's `-<n>` suffix = the DIP id), `detail` = `program · <scene>` / `preview · <scene>` / `off`,
   `warn` after 3 connects in 10 min (the issue 1578 drop pattern). Pure builder:
-  `strih_tally_decision.status_json`.
+  `strih_tally_decision.status_json`. A cambox USB bridge (`CAM7-usb`, `cam3-usb`) is the light on
+  that cambox's USB: `to` = its camera, `driven_by: cambox`, no "no camera number" warn
+  (`bridge_camera`, issue 1587; the Poprad 12.12.2026 false warn).
 
 ## Install + grade (strih role only; never stream-pp)
 

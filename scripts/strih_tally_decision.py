@@ -118,11 +118,22 @@ def lamp_id(join_name):
     return int(tail)
 
 
+_BRIDGE_CAMERA = re.compile(r"[Cc][Aa][Mm]([0123456789]{1,2})-usb")
+
+
+def bridge_camera(join_name):
+    """The camera of a cambox USB bridge (issue 1587): `CAM7-usb` / `cam3-usb` -> 7 / 3, else None."""
+    m = _BRIDGE_CAMERA.fullmatch(join_name or "")
+    return int(m.group(1)) if m and int(m.group(1)) >= 1 else None
+
+
 def _lamp_link(lamp, obs_connected, pgm, pvw, program_scene, preview_scene, now):
-    n = lamp_id(lamp["name"])
+    bridge = is_bridge(lamp["name"])
+    n = bridge_camera(lamp["name"]) if bridge else lamp_id(lamp["name"])
     problems = []
     if n is None:
-        problems.append(f"{lamp['name']} ({lamp['ip']}): no camera number in its JOIN name, it lights nothing")
+        what = "no camera number in its cambox name" if bridge else "no camera number in its JOIN name"
+        problems.append(f"{lamp['name']} ({lamp['ip']}): {what}, it lights nothing")
     recent = [t for t in lamp.get("joins", ()) if now - t <= FLAP_WINDOW_S]
     if len(recent) >= FLAP_WARN:
         problems.append(f"{lamp['name']} ({lamp['ip']}): {len(recent)} connects in the last 10 min "
@@ -135,7 +146,7 @@ def _lamp_link(lamp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
         detail = f"preview · {preview_scene}"
     else:
         detail = "off"
-    src = lamp.get("src")
+    src = "usb" if bridge else lamp.get("src")   # a bridge IS the cambox driving its USB light
     return {"id": lamp["name"], "to": f"cam{n}" if n is not None else None, "kind": "tally",
             "direction": "down", "health": "warn" if problems else "ok", "problems": problems,
             "detail": detail, "ip": lamp["ip"],
