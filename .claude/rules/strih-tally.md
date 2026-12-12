@@ -263,7 +263,7 @@ the code keeps:
 - **The live cambox program embeds `tally_fw_src_ok` / `tally_fw_install` by `declare -f`**: it also
   needs `declare -p TALLY_FW_IMAGES`, or the box gets no image at all (an empty list grades nothing;
   `tally_fw_src_ok` now refuses an unset list).
-- **The matrix brightness is always capped** (`cappedBrightness`, `BRIGHTNESS_CAP` 40): Waveshare warns
+- **The matrix brightness is always capped** (`cappedBrightness`, `BRIGHTNESS_CAP` 24 since v7): Waveshare warns
   that a bright matrix overheats the board; a test refuses any uncapped `setBrightness`.
 - **Build:** `build-firmware.sh` installs both cores (esp32 3.3.13 is ~1.15 GB of tools in CI) and
   pins esptool 4.14.0 + intelhex 2.3.0 by sha256 (a commit touching those pins needs
@@ -302,3 +302,20 @@ the code keeps:
   (100, 80, 60) is ~4 % there and reads as "not running".
 - An old ESP8266 light whose stored OTA password is not the strih's derived one fails the strih OTA with
   `Authentication Failed` (retried hourly); its cambox USB update sends the current password first.
+
+## Fixing a light at an AWAY event (owner 12.12.2026)
+
+- The tally lights are NOT under the event freeze: fix them live during a service (the rest of the rig
+  stays frozen).
+- A light takes firmware from the venue boxes: strih OTA over WiFi, its cambox over USB. A broken light
+  plugged into a cambox is recovered from the image already on the cambox. Only a NEW image must reach
+  strih + the camboxes.
+- dev1 stays home. The rig keeps 10.77.9.x, the same /23 as dev1's own church LAN, so a direct ssh would
+  look for the boxes on the church LAN. companion-snv travels with the rig (owner 12.12.2026) and is
+  reachable on its tailscale address: dev1's `~/.ssh/config` sends ssh to strih, stream and cam1-7
+  through it (`ProxyJump newlevel@100.122.204.47`) whenever the box does not answer :22 directly
+  (`Match host ... !exec "nc -z -w 2 %h 22 >/dev/null 2>&1"`; the probe must stay silent, scripts parse
+  ssh's stderr). Check with `ssh -G 10.77.9.202 | grep -i proxyjump`.
+- Proven 12.12.2026 by forcing the probe to fail: `sshpass ... ssh newlevel@10.77.9.202` landed on
+  strih-snv from 10.77.9.25 (companion-snv); `-J newlevel@100.122.204.47 root@10.77.9.67` reached CAM7.
+- Over mobile data keep transfers small (a firmware image, scripts); never video.
