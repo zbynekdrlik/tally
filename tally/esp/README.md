@@ -152,5 +152,7 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
 - The cambox computes the same over its credential and sends `SET-WIFI` when they differ, so a new rig
   WiFi password reaches every light on a cambox USB. A WiFi-only light gets it by being plugged into any
   cambox once.
+- A light stores ONE WiFi: change the cambox credential at or after the AP switch, never before, and
+  plug a WiFi-only light in only after the switch.
 - A `SET-WIFI` while a cambox has the radio off only stores the WiFi; the light joins it when USB goes
   silent.

@@ -328,11 +328,15 @@ The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `S
   the password.
 - **The credential is read at service start:** a changed `tally-wifi.conf` moves the lights only after
   `cambox-tally` restarts (the deploy restarts it).
+- **A light stores ONE WiFi, so the order is the opposite of the shading boards:** change the cambox
+  `tally-wifi.conf` AT or AFTER the AP switch, never before. Before the switch every light on a cambox USB
+  would take the new password and lose its WiFi fallback (relay or service down, cable pulled). A
+  WiFi-only light plugged in then goes dark until the switch.
 - **`setWifi()` only stores while a cambox has the radio off** (issue 1587); `wifiStation()` joins the
   stored WiFi when USB goes silent. Before v11 a SET-WIFI turned the radio on for the rest of the USB
   session.
-- **A WiFi-only light gets the new WiFi only over USB.** Plug it into any cambox once; the strih OTA
-  brings v11, never a WiFi.
+- **A WiFi-only light gets the new WiFi only over USB.** After the switch, plug it into any cambox once;
+  the strih OTA brings v11, never a WiFi.
 
 ## Fixing a light at an AWAY event (owner 12.12.2026)
 
