@@ -337,6 +337,10 @@ The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `S
   session.
 - **A WiFi-only light gets the new WiFi only over USB.** After the switch, plug it into any cambox once;
   the strih OTA brings v11, never a WiFi.
+- **A pty test of the real `cambox_tally` loop must give it a relay that REFUSES at once** (a bound,
+  then closed `127.0.0.1` port), never a TEST-NET address: each connect attempt blocks the loop for
+  `CONNECT_TIMEOUT_S` (1 s) every 2 s, so the light's answers are read late and the test races its kill
+  (`test_tally_wifi_fp_1595.py`).
 
 ## Fixing a light at an AWAY event (owner 12.12.2026)
 
