@@ -305,6 +305,35 @@ the code keeps:
 - An old ESP8266 light whose stored OTA password is not the strih's derived one fails the strih OTA with
   `Authentication Failed` (retried hourly); its cambox USB update sends the current password first.
 
+## v11: the stored WiFi's fingerprint, SET-WIFI on a new password (issue 1595, owner 13.12.2026)
+
+The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `SET-WIFI` only on
+`wifi=none`, so a light on the old WiFi stayed on it, and nothing reported which WiFi a light held.
+- **`VERSION` carries `wififp=<8 hex>` right after `wifi=`** (`-` = none): the first 4 bytes of SHA-256
+  over the raw bytes `ssid TAB password` of the WiFi in use. It covers the password, since the SSID
+  alone does not change.
+  - Light: `tally/esp/WsTally/tally_wifi_fp.h` (pure C, FIPS 180-4; each core's own SHA cannot run in
+    the host test). `build-firmware.sh` copies it.
+  - Cambox: `cambox_tally.wifi_fingerprint`.
+  - `tests/python/test_tally_wifi_fp_1595.py` compiles the header as C and C++ and checks both sides
+    against hashlib: a pinned vector, every SHA-256 block boundary, UTF-8.
+- **The Keeper sends `SET-WIFI` when the light holds no WiFi, or another WiFi than the credential's**
+  (the same SSID with the old password included). `SET_SECRET_EVERY_S` still limits a light that does
+  not take it. A v3..v10 light (no field) keeps the old rule, and an older cambox reads a v11 VERSION fine
+  (`parse_version` ignores unknown fields).
+- **The report:** one journal line per change, `light WiFi: the credential's WiFi` / `another WiFi than
+  the credential's` / `no WiFi` / `a WiFi it cannot fingerprint (firmware vN)`.
+  `journalctl -u cambox-tally | grep 'light WiFi'` on each cambox shows which lights carry the new WiFi.
+  The fingerprint's VALUE never goes into the journal (`wififp=(hidden)`): it is a fast 32-bit check of
+  the password.
+- **The credential is read at service start:** a changed `tally-wifi.conf` moves the lights only after
+  `cambox-tally` restarts (the deploy restarts it).
+- **`setWifi()` only stores while a cambox has the radio off** (issue 1587); `wifiStation()` joins the
+  stored WiFi when USB goes silent. Before v11 a SET-WIFI turned the radio on for the rest of the USB
+  session.
+- **A WiFi-only light gets the new WiFi only over USB.** Plug it into any cambox once; the strih OTA
+  brings v11, never a WiFi.
+
 ## Fixing a light at an AWAY event (owner 12.12.2026)
 
 - The tally lights are NOT under the event freeze: fix them live during a service (the rest of the rig
