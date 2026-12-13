@@ -94,10 +94,11 @@ def test_no_letter_is_the_dash(letter):
         assert letter(c) == ["........"] * 3 + ["..####.."] + ["........"] * 4, c
 
 
-def test_the_version_is_10_on_both_sides():
+def test_the_version_is_11_on_both_sides():
     # v6 (owner 11.12.2026): the identity blink only for 10 s; v7: the S3 runs cooler
-    assert "#define FW_VERSION 10" in _code()   # v10: a visible idle dot on the matrix
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "10"
+    # v10: a visible idle dot on the matrix; v11 (issue 1595): the stored WiFi's fingerprint in VERSION
+    assert "#define FW_VERSION 11" in _code()
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "11"
 
 
 def test_the_letter_is_stored_after_the_v4_bytes_and_set_over_usb_only():

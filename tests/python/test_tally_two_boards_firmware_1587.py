@@ -255,7 +255,8 @@ def test_the_build_ships_both_image_sets_and_both_flashers(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     builds = [json.loads(x) for x in (tmp_path / "acli.log").read_text().splitlines()]
     assert [b["fqbn"] for b in builds] == ["esp8266:esp8266:d1_mini", "esp32:esp32:esp32s3:CDCOnBoot=cdc"]
-    assert all(b["files"] == ["WsTally.ino", "tally_matrix.h"] for b in builds)  # never secrets.h
+    # never secrets.h; issue 1595: + the WiFi fingerprint header
+    assert all(b["files"] == ["WsTally.ino", "tally_matrix.h", "tally_wifi_fp.h"] for b in builds)
     assert (out / "tally-firmware.bin").read_bytes() == b"\xe9app-d1_mini"
     assert (out / "tally-firmware-esp32s3.bin").read_bytes() == b"\xe9merged-esp32s3"
     assert (out / "tally-firmware-esp32s3-ota.bin").read_bytes() == b"\xe9app-esp32s3"
