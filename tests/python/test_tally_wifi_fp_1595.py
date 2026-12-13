@@ -222,6 +222,19 @@ def test_a_light_on_another_wifi_gets_set_wifi_and_then_is_asked_again():
     assert all(not line.startswith(b"SET-WIFI") for t in range(3, 400) for line in k.lines(float(t)))
 
 
+def test_the_same_ssid_with_a_new_password_reads_as_another_wifi():
+    """Owner fact 13.12.2026 (relayed): the new rig WiFi keeps its SSID, only the password changes. The
+    fingerprint covers the password, so a light still on the old password is moved."""
+    conf = {"SSID": "rig", "PASSWORD": "new words here"}
+    k = _keeper(conf=conf)
+    k.on_version(ct.parse_version(_v(_fp("rig", "old words here"))))
+    assert k.wifi_state() == "another WiFi than the credential's"
+    assert k.lines(1.0) == [b"SET-WIFI rig\tnew words here\n"]
+    k.on_version(ct.parse_version(_v(_fp("rig", "new words here"))))
+    assert k.wifi_state() == "the credential's WiFi"
+    assert ct.wifi_fingerprint("rig", "old words here") != ct.wifi_fingerprint("rig", "new words here")
+
+
 def test_a_light_on_the_credentials_wifi_gets_no_set_wifi():
     k = _keeper()
     k.on_version(ct.parse_version(_v(NEW_FP)))
@@ -290,6 +303,12 @@ def test_the_service_moves_a_light_to_the_credentials_wifi_on_a_pty(tmp_path):
     (fw / "FIRMWARE_VERSION").write_text("11\n")
     (fw / "tally-firmware.bin").write_bytes(b"x")
     (fw / "flasher/esptool.py").write_text("raise SystemExit(9)\n")
+    # a relay port nothing listens on: refused at once, so the loop never waits on a connect timeout
+    import socket
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    port = closed.getsockname()[1]
+    closed.close()
     master, slave = pty.openpty()
     dev = os.ttyname(slave)
     drv = tmp_path / "drv.py"
@@ -297,9 +316,9 @@ def test_the_service_moves_a_light_to_the_credentials_wifi_on_a_pty(tmp_path):
         "import sys\nimport importlib.util\n"
         "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ct)\nct.VERSION_ASK_EVERY_S = 0.2\n"
-        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '192.0.2.1', '--port', '9', '--device', %r,"
+        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
         " '--id', '4', '--firmware-dir', %r, '--conf', %r]\nct.main()\n"
-        % (str(SCRIPT), dev, str(fw), str(conf)))
+        % (str(SCRIPT), port, dev, str(fw), str(conf)))
     p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     got = b""
     holds = OLD_FP
@@ -310,7 +329,7 @@ def test_the_service_moves_a_light_to_the_credentials_wifi_on_a_pty(tmp_path):
         end = time.time() + 10
         while time.time() < end:
             if answered >= 2:
-                end = min(end, time.time() + 1.0)   # let the service log the light's new WiFi
+                end = min(end, time.time() + 2.0)   # let the service log the light's new WiFi
             r, _, _ = select.select([master], [], [], 0.2)
             if not r:
                 continue
