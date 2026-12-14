@@ -82,9 +82,9 @@ def test_the_service_looks_on_ttyusb_and_ttyacm_by_default():
 
 
 def test_a_v4_version_names_the_board_and_the_s3_id_sources():
-    # v5 (issue 1587): + letter, None before v5
+    # v5 (issue 1587): + letter, None before v5; v11 (issue 1595): + wififp, None before v11
     assert ct.parse_version(V4_S3) == {"fw": 4, "wifi": "set", "id": 6, "src": "nvs", "ota": "set",
-                                       "board": "esp32s3", "letter": None}
+                                       "board": "esp32s3", "letter": None, "wififp": None}
     assert ct.parse_version("VERSION 4 wifi=none id=0 src=none ota=none board=esp32s3")["src"] == "none"
     assert ct.parse_version("VERSION 4 wifi=set id=3 src=usb ota=set board=esp8266")["board"] == "esp8266"
 

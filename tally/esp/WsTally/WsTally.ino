@@ -28,6 +28,8 @@
 #include <Adafruit_NeoPixel.h>
 
 #include "tally_matrix.h"
+// issue 1595: the fingerprint of the stored WiFi in VERSION (wififp=), so a cambox sees which WiFi it holds
+#include "tally_wifi_fp.h"
 
 #if defined(ESP8266)
 // The old lights: Wemos D1 mini + CH340 USB serial (USB id 1a86), a 7-pixel NeoPixel ring on GPIO0
@@ -64,7 +66,8 @@
 
 // issue 1578: the firmware version a cambox compares against the firmware it carries; bump it on
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
-#define FW_VERSION 10
+// v11 (issue 1595): VERSION carries wififp=, the fingerprint of the stored WiFi.
+#define FW_VERSION 11
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -331,9 +334,13 @@ const char *idSource() {
 }
 
 void reportVersion() {
-  USE_SERIAL.printf("VERSION %d wifi=%s id=%d src=%s ota=%s board=%s letter=%c\n", FW_VERSION,
-                    wifi_ssid[0] ? "set" : "none", tally_id, idSource(), ota_pass[0] ? "set" : "none", BOARD_NAME,
-                    light_letter ? light_letter : '-');
+  // issue 1595: the first 8 hex of SHA-256(ssid TAB password) of the WiFi in use ('-' = none), never the
+  // password: its cambox sends SET-WIFI when it is not the one of the cambox's own credential
+  char fp[9] = "-";
+  if (wifi_ssid[0]) tally_wifi_fp(wifi_ssid, wifi_pass, fp);
+  USE_SERIAL.printf("VERSION %d wifi=%s wififp=%s id=%d src=%s ota=%s board=%s letter=%c\n", FW_VERSION,
+                    wifi_ssid[0] ? "set" : "none", fp, tally_id, idSource(), ota_pass[0] ? "set" : "none",
+                    BOARD_NAME, light_letter ? light_letter : '-');
 }
 
 void loadLetter() {
@@ -561,8 +568,12 @@ void setWifi(const char *arg) {
   loadWifi();
   USE_SERIAL.printf("WIFI-SET ok ssid=%s\n", wifi_ssid);
   reportVersion();
-  WiFi.disconnect();
-  WiFi.begin(wifi_ssid, wifi_pass);
+  // issue 1595: a radio its cambox switched off (issue 1587) stays off: only stored here, wifiStation()
+  // joins it when USB goes silent. A begin() would turn the radio on for the rest of the USB session.
+  if (!wifi_off) {
+    WiFi.disconnect();
+    WiFi.begin(wifi_ssid, wifi_pass);
+  }
 }
 
 // issue 1578: read the USB serial lines; a complete line is a frame (or PING)

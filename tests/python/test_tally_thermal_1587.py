@@ -56,10 +56,10 @@ def test_the_link_line_carries_the_chip_temperature_on_the_s3():
     assert "temperatureRead()" in link and "temp=" in link
 
 
-def test_the_version_is_10():
+def test_the_version_is_11():
     s = SKETCH.read_text()
-    assert "#define FW_VERSION 10" in s
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "10"
+    assert "#define FW_VERSION 11" in s
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "11"
 
 
 def test_a_reset_from_the_usb_host_restarts_once_so_the_leds_start_clean():
