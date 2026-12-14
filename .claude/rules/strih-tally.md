@@ -2,19 +2,24 @@
 paths:
   - "scripts/strih_tally.py"
   - "scripts/strih_tally_decision.py"
-  - "scripts/lib/strih-tally.sh"
-  - "systemd/strih-tally*"
-  - "tally/**"
-  - "tests/python/test_strih_tally_*"
   - "scripts/cambox_tally.py"
-  - "scripts/cambox-tally-deploy.sh"
-  - "scripts/lib/cambox-tally.sh"
-  - "scripts/lib/tally-firmware.sh"
-  - "tests/python/test_cambox_tally_*"
-  - "tests/python/test_tally_*"
+  - "scripts/tally-set-id-of.py"
+  - "scripts/package-release.sh"
+  - "systemd/**"
+  - "tally/**"
+  - "tests/python/**"
+  - ".github/workflows/**"
 ---
 
 # strih-tally: the camera tally lights driven by the strih OBS (issue 1417)
+
+> **Moved from camera-box (camera-box#1599, tally#3, 14.12.2026).** Issue numbers below are camera-box's
+> (`zbynekdrlik/camera-box#N`). tally DEVELOPS the firmware and the two services and publishes them as a
+> release (`vX.Y.Z`: firmware dir tarball + images + service tarball + SHA256SUMS). camera-box INSTALLS a
+> pinned release on the rig: `scripts/lib/strih-tally.sh` (setup-strih 16f, verify-strih 42),
+> `scripts/lib/cambox-tally.sh`, `scripts/cambox-tally-deploy.sh`, `scripts/lib/tally-firmware.sh`,
+> `scripts/tally-creds-exec.sh` and their tests stay there. A change to an install path, a file name in the
+> release or the service's command line is a contract change: tell camera-box on a ticket there.
 
 Owner, 12.10.2026: the ESP8266 tally lights on the cameras show the strih's program (red) and preview
 (green) camera, taken directly from the strih OBS. Before, they hung on WsTally, a Windows/Node relay
