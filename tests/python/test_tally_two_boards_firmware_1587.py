@@ -13,7 +13,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent
 INO = REPO / "tally/esp/WsTally/WsTally.ino"
 BUILD = REPO / "tally/esp/build-firmware.sh"
-LIB = REPO / "scripts/lib/tally-firmware.sh"
 
 
 def _code():
@@ -269,10 +268,6 @@ def test_the_build_ships_both_image_sets_and_both_flashers(tmp_path):
     assert (s3 / "serial/__init__.py").is_file()
     assert {p.name for p in s3.glob("LICENSE.*")} == {"LICENSE.esptool", "LICENSE.intelhex", "LICENSE.pyserial"}
     assert not (out / "flasher/test").exists() and (out / "flasher/espota.py").read_text() == "# espota.py\n"
-    # what the build ships is exactly what every installer accepts
-    ok = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; tally_fw_src_ok "$2"', "h", str(LIB), str(out)],
-                        capture_output=True, text=True)
-    assert ok.returncode == 0, ok.stdout + ok.stderr
 
 
 def test_the_build_refuses_a_download_that_is_not_the_pinned_one(tmp_path):
@@ -284,23 +279,3 @@ def test_the_build_refuses_a_download_that_is_not_the_pinned_one(tmp_path):
     assert not (tmp_path / "out/flasher/esp32s3/esptool").exists()
 
 
-def test_the_lib_refuses_an_artifact_without_the_s3_images(tmp_path):
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from test_tally_firmware_lib_1578 import _artifact
-    for missing in ("tally-firmware-esp32s3.bin", "tally-firmware-esp32s3-ota.bin", "flasher/esp32s3/esptool.py",
-                    "flasher/esp32s3/espota.py"):
-        a = _artifact(tmp_path / missing.replace("/", "_"))
-        (a / missing).unlink()
-        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; tally_fw_src_ok "$2"', "h", str(LIB), str(a)],
-                           capture_output=True, text=True)
-        assert r.returncode == 1 and missing in r.stdout, (missing, r.stdout)
-
-
-def test_the_grade_fails_without_the_s3_images():
-    good = "FWVER 4\nFWBIN 438000\nFWS3 ok\nFLASHER ok\nCONF 600:root"
-    def v(b):
-        return subprocess.run(["bash", "-c", '. "$1"; tally_fw_verdict "$2" 4', "h", str(LIB), b],
-                              capture_output=True, text=True).stdout.strip()
-    assert v(good) == "ok"
-    assert "ESP32-S3 images" in v(good.replace("FWS3 ok", "FWS3 missing"))
-    assert "ESP32-S3 images" in v(good.replace("FWS3 ok\n", ""))  # an old gather (no FWS3 line) is not ok

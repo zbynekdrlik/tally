@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Issue 1587 (owner 11.12.2026): move a tally light on WiFi to another camera by its letter.
 
-    scripts/tally-set-id-of.py A 3                     # light A -> camera 3, through SNV's strih-tally
-    scripts/tally-set-id-of.py --host 10.77.8.202 B 6  # the Poprad strih
+    scripts/tally-set-id-of.py --host <strih> A 3   # light A -> camera 3, through that strih's strih-tally
+
+The strih's address comes from the rig's fleet table (camera-box `obs_fleet_host strih-snv`, or
+dcontroller's map); tally never hard-codes another service's address (camera-box#1599).
 
 The owner names a light by the letter it blinks off a cambox ("A7A7..."); this sends
 `SET-ID-OF <letter> <n>` to strih-tally (ws://<host>:9240/), which relays it to every light; only the
@@ -11,14 +13,8 @@ over USB keeps that cambox's number (the firmware refuses), so this is for light
 Exit 0 sent, 1 not sent (the reason on stderr), 2 usage.
 """
 import argparse
-import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import obs_fleet_table  # noqa: E402  -- the ONE fleet list (issue 1584): a renumbered strih follows it
-
-# strih-snv, where SNV's strih-tally listens (tally.lan on the SNV router)
-DEFAULT_HOST = obs_fleet_table.fleet_host("strih-snv")
 PORT = 9240
 
 
@@ -36,10 +32,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("letter")
     ap.add_argument("camera")
-    ap.add_argument("--host", default=DEFAULT_HOST)
+    ap.add_argument("--host", help="the strih whose strih-tally relays it (required)")
     args = ap.parse_args(argv)
     if not args.host:
-        print("tally-set-id-of: strih-snv is not in the fleet table; pass --host", file=sys.stderr)
+        print("tally-set-id-of: pass --host <strih> (the fleet table names it)", file=sys.stderr)
         return 2
     try:
         text = frame(args.letter, args.camera)
