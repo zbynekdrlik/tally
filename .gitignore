@@ -1,0 +1,7 @@
+# the venue WiFi credentials: never in git (secrets.h.example is the committed template)
+tally/esp/WsTally/secrets.h
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+/dist/
