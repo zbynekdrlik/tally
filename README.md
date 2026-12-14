@@ -7,7 +7,7 @@ camera's light.
 - `scripts/strih_tally.py` — `strih-tally`: the WebSocket relay on :9240 + the obs-websocket client
   (`GET /state`, `GET /api/status`).
 - `scripts/cambox_tally.py` — `cambox-tally`: drives a light over its cambox's USB, updates its firmware.
-- `scripts/tally-set-id-of.py` — move a WiFi light to another camera by its letter.
+- `scripts/tally-set-id-of.py --host <strih> <letter> <n>` — move a WiFi light to another camera by its letter.
 - `systemd/` — the units.
 
 Releases (`vX.Y.Z`) carry `tally-firmware-vX.Y.Z.tar.gz`, the three firmware images,

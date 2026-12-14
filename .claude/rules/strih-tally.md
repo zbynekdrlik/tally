@@ -289,7 +289,7 @@ the code keeps:
 - **Colour order: `NEO_RGB`** on the delivered Waveshare-design boards (NEO_GRB showed red as green).
 - **Every light has a LETTER** (`SET-LETTER <A-Z>` over USB, EEPROM 168/169; `letter=` in VERSION and
   JOIN). For 10 s after power-on or a new number the matrix alternates letter + number; then the plain
-  tally. `scripts/tally-set-id-of.py <letter> <n>` re-assigns a WiFi light through strih-tally's
+  tally. `scripts/tally-set-id-of.py --host <strih> <letter> <n>` re-assigns a WiFi light through strih-tally's
   `SET-ID-OF` relay; a light its cambox drives keeps the cambox's number.
 - **On a cambox USB the light turns its WiFi radio off** after 10 s of USB lines and back on the moment
   USB goes silent (5 s), so it never goes dark.
