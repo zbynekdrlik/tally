@@ -37,3 +37,9 @@ def test_an_unreachable_strih_exits_1_naming_it(capsys):
     mod.PORT = port_free
     assert mod.main(["A", "3", "--host", "127.0.0.1"]) == 1
     assert f"ws://127.0.0.1:{port_free}/" in capsys.readouterr().err
+
+
+def test_no_host_is_a_usage_error_and_sends_nothing(capsys):
+    # camera-box#1599: the strih address comes from the fleet table, never a default baked in here
+    assert mod.main(["A", "3"]) == 2
+    assert "--host" in capsys.readouterr().err

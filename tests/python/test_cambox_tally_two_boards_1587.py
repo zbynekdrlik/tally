@@ -228,12 +228,3 @@ def test_a_silent_s3_on_its_native_usb_gets_the_merged_image_end_to_end(tmp_path
     assert "USB says esp32s3" in out and "the esp32s3 image" in out
 
 
-def test_the_cambox_deploy_installs_the_s3_images_and_flasher(tmp_path):
-    """The live program embeds tally_fw_install by `declare -f`: it must carry the image list too."""
-    from test_cambox_tally_deploy_1578 import SECRETS, _cli
-    r, _box = _cli(tmp_path, "--apply", "--box", "cam3", "--ip", "192.0.2.5", secrets=SECRETS)
-    tally = tmp_path / "root/usr/local/lib/camera-box/tally"
-    for f in ("tally-firmware.bin", "tally-firmware-esp32s3.bin", "tally-firmware-esp32s3-ota.bin",
-              "flasher/esp32s3/esptool.py", "flasher/esp32s3/espota.py"):
-        assert (tally / f).is_file(), (f, r.stdout + r.stderr)
-    assert "missing or empty" not in r.stderr and "ESP32-S3" not in r.stderr

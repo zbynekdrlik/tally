@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  python-tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # websockets: scripts/strih_tally.py, PINNED to the python3-websockets the Ubuntu 26.04 strih boxes run.
+      # websocket-client: scripts/tally-set-id-of.py (python3-websocket on the boxes).
+      - name: Install test deps
+        run: pip install pytest pytest-xdist websockets==15.0.1 websocket-client
+      - name: pytest
+        run: python -m pytest -n auto -ra tests/python
+
+  shellcheck:
+    name: Shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck -S warning tally/esp/*.sh scripts/*.sh
+
+  # The ONE tally-light firmware for both boards (ESP8266 ring + ESP32-S3 matrix), built WITHOUT any secret
+  # (the WiFi + OTA password reach a light over USB from its cambox), plus the pinned cores' flashers.
+  tally-firmware:
+    name: Tally firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install arduino-cli (pinned + sha256-checked)
+        run: tally/esp/install-arduino-cli.sh "$RUNNER_TEMP/acli"
+      - name: Build the firmware + flashers
+        run: ARDUINO_CLI="$RUNNER_TEMP/acli/arduino-cli" tally/esp/build-firmware.sh "$RUNNER_TEMP/tally-firmware"
+      - name: Upload tally-firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: tally-firmware
+          path: ${{ runner.temp }}/tally-firmware/
+          if-no-files-found: error
+
+  version-check:
+    name: Version is above main (dev only)
+    if: github.ref == 'refs/heads/dev' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: dev VERSION > main VERSION
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin main
+          dev="$(tr -d '[:space:]' < VERSION)"
+          main="$(git show FETCH_HEAD:VERSION 2>/dev/null | tr -d '[:space:]' || true)"
+          echo "dev $dev, main ${main:-<none>}"
+          [[ "$dev" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION '$dev' is not X.Y.Z"; exit 1; }
+          if [ -n "$main" ]; then
+            top="$(printf '%s\n%s\n' "$main" "$dev" | sort -V | tail -1)"
+            if [ "$dev" = "$main" ] || [ "$top" != "$dev" ]; then
+              echo "::error::dev VERSION $dev must be above main's $main"; exit 1
+            fi
+          fi
+
+  # Every merge to main publishes the release camera-box pins (camera-box#1599): tag vX.Y.Z from VERSION,
+  # the firmware dir tarball, the three images, the service tarball and SHA256SUMS.
+  release:
+    name: Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [python-tests, shellcheck, tally-firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tally-firmware
+          path: ${{ runner.temp }}/tally-firmware
+      - name: Package
+        run: scripts/package-release.sh "$RUNNER_TEMP/tally-firmware" "$RUNNER_TEMP/dist"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$(tr -d '[:space:]' < VERSION)"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::release $tag already exists: bump VERSION on dev"; exit 1
+          fi
+          fw="$(tr -d '[:space:]' < tally/esp/FIRMWARE_VERSION)"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "tally $tag (firmware v$fw)" \
+            --notes "tally $tag: firmware FW_VERSION $fw (ESP8266 + ESP32-S3), strih-tally + cambox-tally service files. Verify with SHA256SUMS." \
+            "$RUNNER_TEMP"/dist/*
