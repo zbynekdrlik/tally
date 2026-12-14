@@ -1,8 +1,40 @@
-# Camera tally light firmware (ESP8266) — issue 1417
+# Camera tally light firmware (ESP8266 + ESP32-S3) — issues 1417, 1587
 
 `WsTally/WsTally.ino` is the firmware of the camera tally lights: an ESP8266 (Wemos D1 style) with a
 7-pixel NeoPixel ring. It is the owner's WsTally firmware with the venue WiFi credentials in a git-ignored `secrets.h`;
-since issue 1578 it is the ONE firmware of every light at both venues.
+since issue 1578 it is the ONE firmware of every light at both venues. Since issue 1587 the same sketch
+also runs the ESP32-S3 8x8 matrix lights (see "Two boards" below).
+
+## Two boards (issue 1587, owner 10.12.2026)
+
+| | old light | new light |
+|---|---|---|
+| board | Wemos D1 mini (ESP8266) | Waveshare ESP32-S3-Matrix design (owner's AliExpress 1005007117950999, Type-C) |
+| USB | CH340, USB id `1a86`, `/dev/ttyUSB*` | native USB-Serial/JTAG, Espressif `303a`, `/dev/ttyACM*` |
+| LEDs | 7-pixel ring on GPIO0 (pixel 0 = centre) | 8x8 WS2812B on GPIO14, progressive rows, GRB |
+| id | 4 DIP switches at power-on; `SET-ID` = RAM only | `SET-ID` from its cambox, STORED (EEPROM = NVS bytes 166/167) |
+| `src=` | `usb` / `dip` | `usb` / `nvs` (stored) / `none` (never assigned, id 0) |
+| brightness | `SET-LUMINANCE` 50..255 as is | the same scaled to a cap of 40/255 (64 LEDs on one USB port, ~200 mA full red) |
+| FQBN | `esp8266:esp8266:d1_mini` (core 3.1.2) | `esp32:esp32:esp32s3:CDCOnBoot=cdc` (core 3.3.13) |
+| USB image | `tally-firmware.bin` at 0x0 | `tally-firmware-esp32s3.bin` (merged, 4 MB) at 0x0 |
+| OTA image | `tally-firmware.bin` | `tally-firmware-esp32s3-ota.bin` (the app) |
+| flasher | `flasher/esptool.py` (3.0) + `flasher/espota.py` (MD5 auth) | `flasher/esp32s3/esptool.py` (4.14) + `flasher/esp32s3/espota.py` (SHA-256 auth) |
+
+- The protocol is the same on both: WebSocket `tally.lan:9240`, the USB lines (`TALLY-*`,
+  `SET-LUMINANCE`, `PING`, `VERSION?`, `SET-ID`, `SET-WIFI`, `SET-OTA`, `UPDATING`). `VERSION` and
+  `JOIN` also name the board (`board=esp8266|esp32s3`, last field); a v3 light without it is an ESP8266.
+- The matrix shows the tally number for 3 s at power-on and after a `SET-ID` change (one 5x7 digit
+  for 1-9, two 3x5 digits for 10-99, a dash for none: `WsTally/tally_matrix.h`), then red = all 64,
+  green = all but the centre 2x2, gray and the blue / orange / white status = the centre 2x2.
+- id 0 (nothing assigned) never shows red or green, on either board.
+- A USB flash of the merged S3 image clears the S3's NVS (WiFi, OTA password, id): the cambox sends
+  them again right after. An OTA update keeps them.
+- A hand (WiFi-only) S3 light gets its number by being plugged once into the cambox of that camera,
+  or from dev1 with a `SET-ID <n>` line on its USB port.
+- Board facts: https://www.waveshare.com/wiki/ESP32-S3-Matrix and its demo archive
+  https://files.waveshare.com/wiki/ESP32-S3-Matrix/ESP32-S3-Matrix-Demo.zip (`RGB_Control_PIN 14`,
+  `RGB_COUNT 64`, `NEO_GRB`). The pin, colour order and `MATRIX_ROTATION` are per-board constants at
+  the top of the sketch: the first delivered board is read back live before any rollout.
 
 - **Tally id = camera number.** The four DIP switches (pins 16 / 14 / 12 / 13) are read at power-on
   and ADDED as 1 / 2 / 3 / 4; the light blinks red that many times. Set them to the camera the
@@ -28,6 +60,9 @@ The lights are Wemos D1 mini boards with a CH340 USB serial chip (`/dev/ttyUSB*`
 3. `arduino-cli compile --fqbn esp8266:esp8266:d1_mini`, then the core's
    `tools/esptool/esptool.py --port /dev/ttyUSBn --baud 230400 write_flash 0x0 WsTally.ino.bin`
    (with `PYTHONPATH=<core>/tools/pyserial`; 460800 corrupted a read on one light).
+   An ESP32-S3 light: `tally/esp/build-firmware.sh OUT` builds both boards (it installs the esp32 core
+   too), then `python3 OUT/flasher/esp32s3/esptool.py --chip esp32s3 --port /dev/ttyACMn write_flash 0x0
+   OUT/tally-firmware-esp32s3.bin`.
 4. Back up a light before its first flash: `read_flash 0 0x400000` (the 7.12.2026 backups of the
    cam1 and cam7 lights are in `~/.claude/work-products/tally-1578/` on dev1).
 5. The log is on the USB port at 115200: `[link]` every 10 s (WiFi state, RSSI, channel, WebSocket,
@@ -78,8 +113,9 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
 - **No secret in the binary.** The WiFi and the OTA password live in EEPROM, set over USB only:
   `SET-WIFI <ssid>\t<password>`, `SET-OTA <password>` (an unchanged value costs no EEPROM write).
   The CI artifact `tally-firmware` (`build-firmware.sh`: `tally-firmware.bin`, `FIRMWARE_VERSION`,
-  `flasher/` = esptool.py + pyserial + espota.py) is the ONE binary of every light.
-- **USB-only lines:** `VERSION?` -> `VERSION <v> wifi=set|none id=<n> src=usb|dip ota=set|none`;
+  `flasher/` = esptool.py + pyserial + espota.py) is the ONE artifact of every light (one image set per
+  board since issue 1587, see "Two boards").
+- **USB-only lines:** `VERSION?` -> `VERSION <v> wifi=set|none id=<n> src=usb|dip ota=set|none` (v4: `board=`);
   `SET-ID <n>` (the cambox's camera number, RAM only, a change blinks the new id); `UPDATING` (violet
   "updating, do not unplug" until the flash resets the chip, back to normal after 2 min).
 - **JOIN** carries the fields: `JOIN <host> id=<n> src=usb|dip fw=<v>`; a v1/v2 light sends only the host.

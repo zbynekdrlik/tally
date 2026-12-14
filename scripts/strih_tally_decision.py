@@ -118,11 +118,22 @@ def lamp_id(join_name):
     return int(tail)
 
 
+_BRIDGE_CAMERA = re.compile(r"[Cc][Aa][Mm]([0123456789]{1,2})-usb")
+
+
+def bridge_camera(join_name):
+    """The camera of a cambox USB bridge (issue 1587): `CAM7-usb` / `cam3-usb` -> 7 / 3, else None."""
+    m = _BRIDGE_CAMERA.fullmatch(join_name or "")
+    return int(m.group(1)) if m and int(m.group(1)) >= 1 else None
+
+
 def _lamp_link(lamp, obs_connected, pgm, pvw, program_scene, preview_scene, now):
-    n = lamp_id(lamp["name"])
+    bridge = is_bridge(lamp["name"])
+    n = bridge_camera(lamp["name"]) if bridge else lamp_id(lamp["name"])
     problems = []
     if n is None:
-        problems.append(f"{lamp['name']} ({lamp['ip']}): no camera number in its JOIN name, it lights nothing")
+        what = "no camera number in its cambox name" if bridge else "no camera number in its JOIN name"
+        problems.append(f"{lamp['name']} ({lamp['ip']}): {what}, it lights nothing")
     recent = [t for t in lamp.get("joins", ()) if now - t <= FLAP_WINDOW_S]
     if len(recent) >= FLAP_WARN:
         problems.append(f"{lamp['name']} ({lamp['ip']}): {len(recent)} connects in the last 10 min "
@@ -135,13 +146,24 @@ def _lamp_link(lamp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
         detail = f"preview · {preview_scene}"
     else:
         detail = "off"
+    src = "usb" if bridge else lamp.get("src")   # a bridge IS the cambox driving its USB light
     return {"id": lamp["name"], "to": f"cam{n}" if n is not None else None, "kind": "tally",
             "direction": "down", "health": "warn" if problems else "ok", "problems": problems,
-            "detail": detail, "ip": lamp["ip"]}
+            "detail": detail, "ip": lamp["ip"],
+            # issue 1587: the owner's table -- the light's letter, board, firmware, and who sets its number
+            "letter": lamp.get("letter"), "board": lamp.get("board"), "fw": lamp.get("fw"),
+            "driven_by": None if src is None else ("cambox" if src == "usb" else "wifi")}
 
 
-def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, preview_scene, lamps, now):
-    """The `/api/status` body: the service's own health judgement + one tally link per connected lamp."""
+SET_NUMBER_HOW = ("send the text `SET-ID-OF <A-Z> <1-99>` over this service's WebSocket (port 9240); the light "
+                  "with that letter takes the number when it is on WiFi (now, or when it next joins); a light a "
+                  "cambox drives keeps the cambox's number")
+
+
+def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, preview_scene, lamps, now,
+                wanted=None, drivers=None):
+    """The `/api/status` body: the service's own health judgement + one tally link per connected lamp,
+    + the numbers the owner gave per letter (issue 1587)."""
     links = [_lamp_link(lp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
              for lp in sorted(lamps, key=lambda x: x["name"])]
     problems = []
@@ -152,18 +174,33 @@ def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, pr
     health = "bad" if not obs_connected else ("warn" if problems else "ok")
     return {"app": app, "version": version, "run_id": run_id, "health": health, "problems": problems,
             "pgm": pgm, "pvw": pvw, "program_scene": program_scene, "preview_scene": preview_scene,
-            "obs_connected": obs_connected, "links": links}
+            "obs_connected": obs_connected, "links": links,
+            "wanted": dict(sorted((wanted or {}).items())), "set_number": SET_NUMBER_HOW,
+            # each letter's LAST-SEEN driver, also for a light that is off now (dcontroller#246)
+            "drivers": dict(sorted((drivers or {}).items()))}
 
 
 # --- issue 1578 v3: the light list, duplicate ids, the OTA update ----------------------------------
 
 OTA_EVERY_S = 3600.0   # one OTA attempt per light per hour, never a tight retry
-_JOIN_FIELD = re.compile(r"^(id|src|fw)=(\S{1,16})$")
+_JOIN_FIELD = re.compile(r"^(id|src|fw|board|letter)=(\S{1,16})$")
+# Where a light's id came from (issue 1587): usb = a cambox's SET-ID this power-on (the cambox drives
+# and updates it), dip = the ESP8266's switches, nvs = the ESP32-S3's stored SET-ID, none = an
+# ESP32-S3 never assigned. Only usb is a cambox's light; the others run on their WiFi.
+ID_SOURCES = ("usb", "dip", "nvs", "none")
+WIFI_SOURCES = ("dip", "nvs", "none")
+# issue 1587: per board, the image pushed over the air and the flasher dir whose espota.py pushes it
+# (the esp32 core's espota authenticates with SHA-256, the esp8266 core's with MD5).
+OTA_IMAGES = {
+    "esp8266": ("tally-firmware.bin", "flasher"),
+    "esp32s3": ("tally-firmware-esp32s3-ota.bin", "flasher/esp32s3"),
+}
 
 
 def parse_join(text):
-    """`JOIN <host> [id=<n>] [src=usb|dip] [fw=<v>]` -> (host, {"id": int, "src": str, "fw": int}).
-    A v1/v2 light sends only the host (fields absent); a field that does not parse is left out."""
+    """`JOIN <host> [id=<n>] [src=usb|dip|nvs|none] [fw=<v>] [board=<b>] [letter=<A-Z>]` -> (host, {"id": int,
+    "src": str, "fw": int, "board": str, "letter": str}). A v1/v2 light sends only the host, a v3 light no board
+    (fields absent); a field that does not parse is left out."""
     words = text.split()[1:]
     host = words[0] if words else ""
     fields = {}
@@ -173,11 +210,53 @@ def parse_join(text):
             continue
         k, v = m.groups()
         if k in ("id", "fw"):
-            if v.isdigit():
+            if re.fullmatch(r"[0-9]+", v):
                 fields[k] = int(v)
-        elif v in ("usb", "dip"):
+        elif k == "src":
+            if v in ID_SOURCES:
+                fields[k] = v
+        elif k == "letter":  # v5 (issue 1587): one upper-case letter, the light's own name
+            if re.fullmatch(r"[ABCDEFGHIJKLMNOPQRSTUVWXYZ]", v):
+                fields[k] = v
+        elif re.fullmatch(r"[a-z0-9]+", v):
             fields[k] = v
     return host, fields
+
+
+_SET_ID_OF = re.compile(r"SET-ID-OF ([ABCDEFGHIJKLMNOPQRSTUVWXYZ]) ([0123456789]{1,2})")
+
+
+def parse_set_id_of(text):
+    """`SET-ID-OF <A-Z> <1..99>` -> (letter, n), else None (the firmware's own rule, issue 1587)."""
+    m = _SET_ID_OF.fullmatch(text or "")  # `$` alone also matched before a trailing newline
+    if not m or not 1 <= int(m.group(2)) <= 99:
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def wanted_text(wanted, fields):
+    """The SET-ID-OF a JOINing light still needs (issue 1587, owner 11.12.2026): the last number the owner
+    gave its letter, when it is on WiFi on another number. A cambox's light (src=usb) keeps the cambox's
+    number; a light without a letter or already on the number gets None."""
+    letter = fields.get("letter")
+    if letter is None or letter not in wanted or fields.get("src") == "usb":
+        return None
+    if fields.get("id") == wanted[letter]:
+        return None
+    return f"SET-ID-OF {letter} {wanted[letter]}"
+
+
+def driver_of(fields):
+    """A JOIN's driver for the owner's table (issue 1587): cambox (src=usb, a cambox sets its number) or
+    wifi (any other source); None without a letter or a source."""
+    if fields.get("letter") is None or fields.get("src") is None:
+        return None
+    return "cambox" if fields["src"] == "usb" else "wifi"
+
+
+def light_board(light):
+    """A light's board: its JOIN board=, else esp8266 (every light before firmware v4 is one)."""
+    return light.get("board") or "esp8266"
 
 
 def is_bridge(name):
@@ -198,7 +277,8 @@ def duplicate_ids(lights):
 def ota_verdict(light, target, pgm, pvw, last_try, now):
     """Why a WiFi light is (not) updated over the air now: ("go", why) / ("wait", why) / ("never", why).
 
-    Owner 8.12.2026: only a DIP-sourced light (a USB light is the cambox's job), only firmware >= 3
+    Owner 8.12.2026: only a WiFi light (src dip, or nvs / none on an ESP32-S3: a USB light is the
+    cambox's job) of a board with an OTA image (issue 1587), only firmware >= 3
     (ArduinoOTA came with v3; an older light needs USB once), only when older than the installed
     artifact, never STARTED while the light shows program or preview (red / green), and one attempt
     per light per hour. TEST and EVENT alike."""
@@ -207,8 +287,10 @@ def ota_verdict(light, target, pgm, pvw, last_try, now):
         return "never", "no tally firmware installed on this box"
     if fw is None or fw < 3:
         return "never", "firmware v%s predates OTA: plug it into a cambox USB once" % (fw or "1/2")
-    if light.get("src") != "dip":
+    if light.get("src") not in WIFI_SOURCES:
         return "never", "driven over USB: its cambox updates it"
+    if light_board(light) not in OTA_IMAGES:
+        return "never", "no OTA image for a %s light" % light_board(light)
     if fw >= target:
         return "never", "current (v%d)" % fw
     if light.get("id") in (pgm, pvw) and light.get("id"):

@@ -47,7 +47,7 @@ def test_no_artifact_is_a_warning_and_the_conf_still_exists(tmp_path):
     assert not (root / "usr/local/lib/camera-box/tally").exists()
 
 
-GOOD = ("SHA cafe\nENABLED enabled\nACTIVE active\nFWVER 3\nFWBIN 439184\nFLASHER ok\nCONF 600:root\n")
+GOOD = ("SHA cafe\nENABLED enabled\nACTIVE active\nFWVER 3\nFWBIN 439184\nFWS3 ok\nFLASHER ok\nCONF 600:root\n")
 
 
 def test_verdict_grades_the_firmware_only_when_asked():

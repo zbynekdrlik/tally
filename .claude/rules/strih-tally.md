@@ -11,6 +11,7 @@ paths:
   - "scripts/lib/cambox-tally.sh"
   - "scripts/lib/tally-firmware.sh"
   - "tests/python/test_cambox_tally_*"
+  - "tests/python/test_tally_*"
 ---
 
 # strih-tally: the camera tally lights driven by the strih OBS (issue 1417)
@@ -100,7 +101,9 @@ optional argument separated by one space.
   and `links` = one `kind: tally`, `direction: down` link per connected lamp: `to` = `cam<n>` (the JOIN
   name's `-<n>` suffix = the DIP id), `detail` = `program · <scene>` / `preview · <scene>` / `off`,
   `warn` after 3 connects in 10 min (the issue 1578 drop pattern). Pure builder:
-  `strih_tally_decision.status_json`.
+  `strih_tally_decision.status_json`. A cambox USB bridge (`CAM7-usb`, `cam3-usb`) is the light on
+  that cambox's USB: `to` = its camera, `driven_by: cambox`, no "no camera number" warn
+  (`bridge_camera`, issue 1587; the Poprad 12.12.2026 false warn).
 
 ## Install + grade (strih role only; never stream-pp)
 
@@ -199,9 +202,9 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
 - **Accepted window:** a flash started on gray runs to its end (esptool up to `FLASH_TIMEOUT_S`, the OTA
   up to `OTA_TIMEOUT_S`); if the camera is cut to program meanwhile, that light shows violet, not red,
   until the flash ends. The cambox does not read the relay during its flash.
-- **The recovery flash takes the first CH340 (USB id 1a86) tty** (`find_light`): a cambox carries only
-  the tally light on a CH340. Another CH340 serial device on a cambox would be flashed after 8 s of
-  silence: give `--device` in the unit then.
+- **The recovery flash takes the first CH340 (USB id 1a86) or Espressif (303a) tty** (`find_light`,
+  ttyUSB* then ttyACM*): a cambox carries only the tally light on such a port. Another CH340 / ESP32
+  serial device on a cambox would be flashed after 8 s of silence: give `--device` in the unit then.
 - **SET-WIFI / SET-OTA are followed by a fresh `VERSION?`** (`Keeper.reask`), and the firmware skips an
   unchanged SET-WIFI (no EEPROM write, no reconnect) and reports VERSION after it: a stored value is never
   re-sent on a stale `wifi=none`.
@@ -235,3 +238,91 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
   `test_strih_tally_install_1417.py` (the conf, the artifact, the two new rows),
   `test_cambox_tally_update_1578.py`, `test_cambox_tally_deploy_1578.py` (the live program on the
   issue-1407 fake ro box).
+
+## Two boards: the ESP8266 ring + the ESP32-S3 8x8 matrix (issue 1587, owner 10.12.2026)
+
+The board table, the image names and the flash commands: `tally/esp/README.md` "Two boards". The rules
+the code keeps:
+
+- **One sketch, one FW_VERSION (4), one protocol.** The per-board `#if` block at the top of
+  `WsTally.ino` is the only place a board differs. `VERSION` and `JOIN` end with `board=`; a light
+  without it (v2/v3) is an ESP8266.
+- **Image choice:** the light's own `board=` wins; a light that never answers is taken by its USB id
+  (`LIGHT_USB_CHIPS`: 1a86 -> esp8266, 303a -> esp32s3). A board the artifact has no image for is left
+  alone (`flash_blocked`). esptool 4.14's `--chip esp32s3` refuses another chip on the port.
+- **The parsers accept unknown `key=value` fields** (`parse_version`, `parse_join`): a later field
+  must never read as a silent light, which means a recovery flash.
+- **Deploy order:** a cambox still on the v3 `cambox_tally.py` reads a v4 ESP8266 light's VERSION
+  (with `board=`) as no answer and recovery-flashes it back to v3, once per hour. Update the camboxes
+  together with the strih (`fleet-relay-upgrade.md`).
+- **src:** `usb` = its cambox drives and updates it; `dip` / `nvs` / `none` = a WiFi light the strih
+  may update over the air (`strih_tally_decision.WIFI_SOURCES`).
+- **The esp32 core's espota (3.3.13) is not the esp8266 one:** SHA-256 + PBKDF2 auth, a `md5_target`
+  argument before the file, and `serve()` reads the module globals `TIMEOUT` / `PROGRESS` that only its
+  own `main()` sets: `OTA_RUNNER` sets main()'s defaults, else it dies with a NameError (found by a
+  local push to a fake device that checks the 3.3.13 handshake). The S3 listens on 8266
+  (`ArduinoOTA.setPort`), like the ESP8266.
+- **The live cambox program embeds `tally_fw_src_ok` / `tally_fw_install` by `declare -f`**: it also
+  needs `declare -p TALLY_FW_IMAGES`, or the box gets no image at all (an empty list grades nothing;
+  `tally_fw_src_ok` now refuses an unset list).
+- **The matrix brightness is always capped** (`cappedBrightness`, `BRIGHTNESS_CAP` 24 since v7): Waveshare warns
+  that a bright matrix overheats the board; a test refuses any uncapped `setBrightness`.
+- **Build:** `build-firmware.sh` installs both cores (esp32 3.3.13 is ~1.15 GB of tools in CI) and
+  pins esptool 4.14.0 + intelhex 2.3.0 by sha256 (a commit touching those pins needs
+  `# airuleset:secret-ok <sha256 pins of public downloads>` on `git add` / `git commit`).
+- **Open until a board is on the bench:** the GPIO, the colour order and `MATRIX_ROTATION` come from
+  Waveshare's demos (the owner's board may be a clone); read the first delivered board back live
+  (`lsusb` 303a:1001, red is red, the digit upright) before any rollout.
+- Tests: `test_tally_matrix_1587.py` (the header compiled as C and C++ on the host),
+  `test_tally_two_boards_firmware_1587.py` (sketch pins, the build with a fake arduino-cli + downloads,
+  the pin refusal), `test_cambox_tally_two_boards_1587.py` (detection, VERSION, image choice, a pty run
+  flashing a silent S3, the live deploy installing the S3 set), `test_strih_tally_two_boards_1587.py`
+  (JOIN board, the OTA verdict, both espota signatures).
+
+## The S3 matrix in the field: v5-v10 (issue 1587, owner 11.12.2026)
+
+- **Colour order: `NEO_RGB`** on the delivered Waveshare-design boards (NEO_GRB showed red as green).
+- **Every light has a LETTER** (`SET-LETTER <A-Z>` over USB, EEPROM 168/169; `letter=` in VERSION and
+  JOIN). For 10 s after power-on or a new number the matrix alternates letter + number; then the plain
+  tally. `scripts/tally-set-id-of.py <letter> <n>` re-assigns a WiFi light through strih-tally's
+  `SET-ID-OF` relay; a light its cambox drives keeps the cambox's number.
+- **On a cambox USB the light turns its WiFi radio off** after 10 s of USB lines and back on the moment
+  USB goes silent (5 s), so it never goes dark.
+- **Never lower the S3 CPU clock.** The 64-pixel stream is 1536 RMT symbols in 48-symbol blocks,
+  refilled by interrupt; at 80 MHz with the WiFi on the refill came late and the matrix showed
+  scrambled glyphs at full brightness (v7 -> v8). Heat is cut by the 24/255 LED cap, the 2 ms yield per
+  loop pass and the radio off on a cambox; `temp=` on the S3 link line measures it (~45-55 C chip).
+- **esptool's reset after a flash is a USB chip reset** (`rst:0x15 USB_UART_CHIP_RESET`), not a power-on;
+  v9 does one `esp_restart()` on `ESP_RST_USB` / `ESP_RST_JTAG` so the LEDs start clean.
+- **A cambox flash writes the merged image, which clears the S3's NVS**: WiFi / OTA / id come back from
+  the cambox, the letter from `Keeper.carry_letter` (the VERSION before the flash, sent back once). A
+  strih OTA writes the app only and keeps NVS (letter included).
+- **Probe a new board before it gets a letter:** a no-WiFi sketch that paints each row one solid colour
+  (red, green, blue, white, repeated). One delivered board (D4:05:92:41:18:20) was broken from row 3,
+  which only a full-matrix picture shows (a pixel-0..10 probe and the letter glyphs looked fine).
+- **The idle dot needs its own colour on the matrix** ((255, 200, 150) under the 24/255 cap); the ring's
+  (100, 80, 60) is ~4 % there and reads as "not running".
+- An old ESP8266 light whose stored OTA password is not the strih's derived one fails the strih OTA with
+  `Authentication Failed` (retried hourly); its cambox USB update sends the current password first.
+
+## Fixing a light at an AWAY event (owner 12.12.2026)
+
+- The tally lights are NOT under the event freeze: fix them live during a service (the rest of the rig
+  stays frozen).
+- A light takes firmware from the venue boxes: strih OTA over WiFi, its cambox over USB. A broken light
+  plugged into a cambox is recovered from the image already on the cambox. Only a NEW image must reach
+  strih + the camboxes.
+- **Reaching the away rig is remoteos's job, not camera-box's** (owner 12.12.2026: "nemalo by to byt
+  transparentne ... ty sa o to vobec nemas starat"): zbynekdrlik/remoteos-mcp#170 makes the fleet gateway
+  reach the SNV rig behind companion-snv. The ssh rule below is camera-box's INTERIM for its own headless
+  ssh scripts only; delete it from dev1's `~/.ssh/config` once remoteos-mcp#170 is live.
+- dev1 stays home. The rig keeps 10.77.9.x, the same /23 as dev1's own church LAN, so a direct ssh would
+  look for the boxes on the church LAN. companion-snv travels with the rig (owner 12.12.2026) and is
+  reachable on its tailscale address: dev1's `~/.ssh/config` sends ssh to strih, stream and cam1-7
+  through it (`ProxyJump newlevel@100.122.204.47`) whenever the box does not answer :22 directly
+  (`Match host ... !exec "nc -z -w 2 %h 22 >/dev/null 2>&1"`; the probe must stay silent, scripts parse
+  ssh's stderr). Check with `ssh -G <strih address> | grep -i proxyjump` (the address from the fleet
+  table, `obs_fleet_host strih-snv`).
+- Proven 12.12.2026 by forcing the probe to fail: an ssh to strih-snv landed there from companion-snv's
+  LAN address, and the same jump reached CAM7.
+- Over mobile data keep transfers small (a firmware image, scripts); never video.

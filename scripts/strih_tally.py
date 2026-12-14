@@ -36,11 +36,13 @@ verify-strih item 42 (scripts/lib/strih-tally.sh).
     `tally` link per connected lamp (to = cam<n>, detail = program/preview/off; warn after 3 connects
     in 10 min).
 
-  * LIGHTS (issue 1578 v3): a v3 light JOINs as `JOIN <host> id=<n> src=usb|dip fw=<v>`
+  * LIGHTS (issue 1578 v3): a v3 light JOINs as `JOIN <host> id=<n> src=usb|dip fw=<v>`, a v4 one
+    adds `board=esp8266|esp32s3` and an ESP32-S3 says src=nvs|none for a stored / no id (issue 1587)
     (strih_tally_decision.parse_join); /state lists every connected light (a `<cambox>-usb` bridge is
-    not one) and the tally ids two lights claim, which are logged on every change. A WiFi (dip)
+    not one) and the tally ids two lights claim, which are logged on every change. A WiFi (not usb)
     light on firmware >= 3 older than the installed artifact (/usr/local/lib/camera-box/tally) is
-    updated over the air with the artifact's espota.py: never STARTED while that camera shows program
+    updated over the air with its board's image and espota.py (strih_tally_decision.OTA_IMAGES: the
+    esp8266 one, or the esp32 core's for an ESP32-S3): never STARTED while that camera shows program
     or preview, one attempt per light per hour, bounded (OTA_TIMEOUT_S), logged; the OTA password
     (OTA= of the systemd credential `tally-wifi`) reaches espota on stdin, never argv. TEST and
     EVENT alike (owner 8.12.2026).
@@ -58,12 +60,28 @@ import signal
 import sys
 import time
 
+import strih_tally_decision as decision
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 
-import strih_tally_decision as decision
-
 LOG = logging.getLogger("strih-tally")
+
+
+class QuietStateReads(logging.Filter):
+    """Issue 1578 (11.12.2026): drop websockets' `connection rejected (200 OK)` INFO line, logged for every
+    successful plain HTTP answer of process_request (`GET /state`, `/api/status`). bkshading reads /state
+    about three times a second, which put 41 387 such lines in 3 h into the journal and buried the lights'
+    JOIN / LEAVE. A real refusal (any other status) and every connection open / close line stay."""
+
+    def filter(self, record):
+        return not (record.msg == "connection rejected (%d %s)" and record.args and record.args[0] == 200)
+
+
+def quiet_state_reads():
+    """Install QuietStateReads once on the websockets server logger."""
+    log = logging.getLogger("websockets.server")
+    if not any(isinstance(f, QuietStateReads) for f in log.filters):
+        log.addFilter(QuietStateReads())
 
 # obs-websocket 5 event subscription: Scenes (4) + Inputs (8) + Transitions (16) + SceneItems (128)
 # + Ui (1024, StudioModeStateChanged).
@@ -82,7 +100,10 @@ TRANSITION_ENDS = frozenset({"SceneTransitionEnded", "SceneTransitionVideoEnded"
 # A transition whose end event never came (an interrupted one) is ended after this long.
 TRANSITION_MAX_S = 15.0
 # The texts the relay passes on: the firmware's commands + JOIN.
-RELAY_COMMANDS = frozenset({"JOIN", "TALLY-PGM", "TALLY-PVW", "TALLY-TRS", "TALLY-LOCK", "SET-LUMINANCE"})
+# issue 1587 (owner 11.12.2026): SET-ID-OF <letter> <n> re-assigns a light on WiFi by its letter; every
+# light gets it, only the one with that letter takes it (scripts/tally-set-id-of.py sends it).
+RELAY_COMMANDS = frozenset({"JOIN", "TALLY-PGM", "TALLY-PVW", "TALLY-TRS", "TALLY-LOCK", "SET-LUMINANCE",
+                            "SET-ID-OF"})
 # A WsTally frame is a short command line; the ESP8266 copies a whole frame into an Arduino String.
 MAX_FRAME_BYTES = 256
 JOIN_NAME_MAX = 64
@@ -95,14 +116,23 @@ FIRMWARE_DIR = "/usr/local/lib/camera-box/tally"
 OTA_CHECK_S = 5.0
 OTA_TIMEOUT_S = 150.0
 OTA_HOST_PORT = 9241   # espota's fixed TCP port the light connects back to (one OTA at a time)
-# The OTA child: espota.serve from the artifact's flasher dir, the password read from stdin.
+# The OTA child: espota.serve from the board's flasher dir, the password read from stdin. The esp32
+# core's espota (issue 1587) takes md5_target before the file (False = its SHA-256 authentication),
+# and its serve() reads the module globals TIMEOUT / PROGRESS that only its own main() sets: they get
+# main()'s defaults here (checked against the 3.3.13 espota.py, which died with a NameError without).
 OTA_RUNNER = (
-    "import logging, sys\n"
+    "import inspect, logging, sys\n"
     "sys.path.insert(0, sys.argv[1])\n"
     "import espota\n"
+    "for k, v in (('TIMEOUT', 10), ('PROGRESS', False)):\n"
+    "    if not hasattr(espota, k):\n"
+    "        setattr(espota, k, v)\n"
     "logging.basicConfig(level=logging.INFO, format='%(message)s')\n"
     "pw = sys.stdin.readline().rstrip('\\n')\n"
-    "sys.exit(espota.serve(sys.argv[2], '0.0.0.0', 8266, int(sys.argv[3]), pw, sys.argv[4]))\n"
+    "a = [sys.argv[2], '0.0.0.0', 8266, int(sys.argv[3]), pw]\n"
+    "if 'md5_target' in inspect.signature(espota.serve).parameters:\n"
+    "    a.append(False)\n"
+    "sys.exit(espota.serve(*a, sys.argv[4]))\n"
 )
 
 
@@ -130,6 +160,18 @@ def read_target(fwdir):
     if not (os.path.isfile(binp) and os.path.isfile(os.path.join(fwdir, "flasher", "espota.py"))):
         return None, None
     return ver, binp
+
+
+def ota_image(fwdir, board):
+    """(image, flasher dir) a light of this board is pushed with, or None when the installed artifact
+    lacks either (issue 1587)."""
+    spec = decision.OTA_IMAGES.get(board)
+    if spec is None:
+        return None
+    binp, flasher = os.path.join(fwdir, spec[0]), os.path.join(fwdir, spec[1])
+    if not (os.path.isfile(binp) and os.path.getsize(binp) > 0 and os.path.isfile(os.path.join(flasher, "espota.py"))):
+        return None
+    return binp, flasher
 
 
 class ObsRequestError(RuntimeError):
@@ -217,9 +259,75 @@ def clean_name(raw):
     return "".join(ch for ch in raw if ch.isprintable()).strip()[:JOIN_NAME_MAX]
 
 
+def read_table(path, what, shape):
+    """The JSON object in `path`; {} when there is no file yet. A broken file (not JSON, not an object)
+    is logged and renamed to `<path>.bad`, so the next save cannot overwrite it -- the relay always
+    starts (issue 1587 review)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        return set_aside(path, what, f"unreadable ({exc})")
+    if not isinstance(raw, dict):
+        return set_aside(path, what, f"is not a {shape} table")
+    return raw
+
+
+def set_aside(path, what, why):
+    bad = f"{path}.bad"
+    try:
+        os.replace(path, bad)
+    except OSError as exc:
+        LOG.warning("%s %s %s: starting with none (not kept aside: %s)", what, path, why, exc)
+        return {}
+    LOG.warning("%s %s %s: starting with none, the file kept as %s", what, path, why, bad)
+    return {}
+
+
+def load_wanted(path):
+    """The owner's numbers per letter from `path` (issue 1587); {} when there is no file yet. A broken
+    file is kept aside (`read_table`). Only A-Z -> 1..99 entries are kept."""
+    raw = read_table(path, "tally wishes", "letter -> camera")
+    wanted = {}
+    for k, v in raw.items():
+        wish = decision.parse_set_id_of(f"SET-ID-OF {k} {v}") if isinstance(v, int) else None
+        if wish:
+            wanted[wish[0]] = wish[1]
+    LOG.info("tally wishes from %s: %s", path, " ".join(f"{k}={v}" for k, v in sorted(wanted.items())) or "none")
+    return wanted
+
+
+def save_json_table(path, table, what):
+    """Write a letter table atomically (a temp file + rename); a failure is logged, the table stays in memory."""
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dict(sorted(table.items())), f)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())  # on disk before the rename: a power cut never leaves an empty table
+        os.replace(tmp, path)
+    except OSError as exc:
+        LOG.warning("%s not saved to %s (%s): kept until the next restart only", what, path, exc)
+
+
+def save_wanted(path, wanted):
+    save_json_table(path, wanted, "tally wishes")
+
+
+def load_drivers(path):
+    """Each letter's last-seen driver from `path` (issue 1587); {} when there is none yet. A broken file is
+    kept aside (`read_table`); only A-Z -> cambox / wifi entries are kept."""
+    raw = read_table(path, "tally drivers", "letter -> driver")
+    return {k: v for k, v in raw.items()
+            if isinstance(k, str) and len(k) == 1 and "A" <= k <= "Z" and v in ("cambox", "wifi")}
+
+
 class Tally:
     def __init__(self, obs_url, resend_s=10.0, obs_loss_s=10.0, retry_s=2.0, firmware_dir=FIRMWARE_DIR,
-                 ota_password="", ota_port=OTA_HOST_PORT):
+                 ota_password="", ota_port=OTA_HOST_PORT, wanted_path=None):
         self.obs_url = obs_url
         self.firmware_dir = firmware_dir
         self.ota_password = ota_password
@@ -234,6 +342,14 @@ class Tally:
         self.clients = set()
         self.joined = {}
         self.join_times = {}   # JOIN name -> monotonic connect times (issue 1579 flap warn)
+        # letter -> the camera the owner last gave it (issue 1587), for a light off then; kept in
+        # wanted_path (the unit's StateDirectory) so a restart before that light comes on keeps it
+        self.wanted_path = wanted_path
+        self.wanted = load_wanted(wanted_path) if wanted_path else {}
+        # letter -> its last JOIN's driver (cambox / wifi), next to the wishes (drivers.json): the owner's
+        # table needs it for a light that is off too (dcontroller#246)
+        self.drivers_path = os.path.join(os.path.dirname(wanted_path), "drivers.json") if wanted_path else None
+        self.drivers = load_drivers(self.drivers_path) if self.drivers_path else {}
         self.run_id = f"{os.getpid()}-{int(time.time())}"
         self._locks = {}
         self._ignored = set()
@@ -317,6 +433,14 @@ class Tally:
                         self._ignored.add(conn)
                         LOG.info("client %s sent a non-tally text, not relayed (logged once): %.40r", peer, text)
                     continue
+                if command == "SET-ID-OF":
+                    wish = decision.parse_set_id_of(text)
+                    if wish:
+                        self.wanted[wish[0]] = wish[1]
+                        if self.wanted_path:
+                            save_wanted(self.wanted_path, self.wanted)
+                        LOG.info("WANT light %s -> camera %d (from %s); sent to a light with that letter when it joins",
+                                 wish[0], wish[1], peer)
                 if command == "JOIN":
                     host, fields = decision.parse_join(text)
                     name = clean_name(host)
@@ -324,7 +448,7 @@ class Tally:
                     now = time.monotonic()
                     self.join_times[name] = [t for t in self.join_times.get(name, ())
                                              if now - t <= decision.FLAP_WINDOW_S] + [now]
-                    extra = "".join(f" {k}={fields[k]}" for k in ("id", "src", "fw") if k in fields)
+                    extra = "".join(f" {k}={fields[k]}" for k in ("id", "src", "fw", "board", "letter") if k in fields)
                     text = f"JOIN {name}{extra}"
                     LOG.info("JOIN %s%s %s", name, extra, peer)
                     if decision.is_bridge(name):
@@ -333,7 +457,22 @@ class Tally:
                         self.lights[conn] = {"name": name, "ip": peer,
                                              "id": fields.get("id") or decision.lamp_id(name),
                                              "src": fields.get("src"), "fw": fields.get("fw")}
+                        if "board" in fields:  # v4 (issue 1587); a v3 light is an ESP8266
+                            self.lights[conn]["board"] = fields["board"]
+                        if "letter" in fields:  # v5 (issue 1587): the light's own letter
+                            self.lights[conn]["letter"] = fields["letter"]
                     self._check_duplicates()
+                    driver = decision.driver_of(fields)
+                    if driver and not decision.is_bridge(name) and self.drivers.get(fields["letter"]) != driver:
+                        LOG.info("light %s is driven by %s now (was %s)", fields["letter"], driver,
+                                 self.drivers.get(fields["letter"]) or "unknown")
+                        self.drivers[fields["letter"]] = driver
+                        if self.drivers_path:
+                            save_json_table(self.drivers_path, self.drivers, "tally drivers")
+                    owed = decision.wanted_text(self.wanted, fields)
+                    if owed and not decision.is_bridge(name):
+                        LOG.info("%s -> %s %s (it joined with id=%s)", owed, name, peer, fields.get("id"))
+                        await self._send_one(conn, [owed])
                 await self.send_all([text], exclude=conn)
         except Exception as exc:  # noqa: BLE001 -- a broken (or oversized-frame) client is just gone
             LOG.info("client %s read error: %s", peer, exc)
@@ -364,16 +503,21 @@ class Tally:
             "tallies": sorted(f"{self._peer(c)} {n}" for c, n in self.joined.items()),
             "lights": sorted(self.lights.values(), key=lambda lt: (lt["name"], lt["ip"])),
             "duplicate_ids": {str(n): names for n, names in sorted(self.dups.items())},
+            "wanted": dict(sorted(self.wanted.items())),
             "firmware": read_target(self.firmware_dir)[0],
         }
 
     def status_json(self):
         """The rig-service `/api/status` (issue 1579, airuleset rules/av-rig-services.md)."""
         pgm, pvw = self.state or (0, 0)
-        lamps = [{"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, [])}
-                 for c, n in self.joined.items()]
+        lamps = []
+        for c, n in self.joined.items():
+            light = self.lights.get(c, {})
+            lamps.append({"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, []),
+                          **{k: light[k] for k in ("letter", "src", "board", "fw") if k in light}})
         return decision.status_json("strih-tally", _version(), self.run_id, self.obs_connected, pgm, pvw,
-                                    self.program, self.preview, lamps, time.monotonic())
+                                    self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted,
+                                    drivers=self.drivers)
 
     def process_request(self, conn, request):
         path = request.path.split("?", 1)[0]
@@ -524,10 +668,14 @@ class Tally:
         taken for gray."""
         if self.state is None:
             return
-        target, binp = read_target(self.firmware_dir)
+        target = read_target(self.firmware_dir)[0]
         pgm, pvw = self.state
         for lt in sorted(self.lights.values(), key=lambda x: x["ip"]):
             verdict, why = decision.ota_verdict(lt, target, pgm, pvw, self.ota_tried.get(lt["ip"]), now)
+            board = decision.light_board(lt)
+            image = ota_image(self.firmware_dir, board)
+            if verdict == "go" and image is None:
+                verdict, why = "never", f"the installed firmware has no {board} OTA image"
             if verdict == "go" and not self.ota_password:
                 verdict, why = "never", "no OTA password in the tally-wifi credential"
             said = f"{verdict}: {why}"
@@ -536,15 +684,16 @@ class Tally:
             self._ota_said[lt["ip"]] = said
             if verdict == "go":
                 self.ota_tried[lt["ip"]] = now
-                await self.ota_push(lt, binp, target)
+                await self.ota_push(lt, image[0], target, image[1])
                 return
 
-    async def ota_push(self, light, binp, target):
-        """espota.serve in a child, bounded by OTA_TIMEOUT_S; the password on its stdin."""
-        LOG.warning("OTA %s %s: pushing v%s (the light shows violet; it reboots when done)", light["name"],
-                    light["ip"], target)
+    async def ota_push(self, light, binp, target, flasher):
+        """espota.serve (the board's, from `flasher`) in a child, bounded by OTA_TIMEOUT_S; the password
+        on its stdin."""
+        LOG.warning("OTA %s %s: pushing v%s %s (the light shows violet; it reboots when done)", light["name"],
+                    light["ip"], target, os.path.basename(binp))
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", "-c", OTA_RUNNER, os.path.join(self.firmware_dir, "flasher"), light["ip"],
+            sys.executable, "-I", "-c", OTA_RUNNER, flasher, light["ip"],
             str(self.ota_port), binp, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT)
         try:
@@ -604,8 +753,10 @@ async def _run(args):
     conf = args.conf
     if conf is None and os.environ.get("CREDENTIALS_DIRECTORY"):
         conf = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "tally-wifi")
+    state_dir = os.environ.get("STATE_DIRECTORY")   # the unit's StateDirectory=strih-tally (issue 1587)
     tally = Tally(args.obs, resend_s=args.resend_s, obs_loss_s=args.obs_loss_s, retry_s=args.retry_s,
-                  firmware_dir=args.firmware_dir, ota_password=read_ota_password(conf) if conf else "")
+                  firmware_dir=args.firmware_dir, ota_password=read_ota_password(conf) if conf else "",
+                  wanted_path=os.path.join(state_dir, "wanted.json") if state_dir else None)
     LOG.info("tally firmware %s: v%s, OTA password %s", args.firmware_dir, read_target(args.firmware_dir)[0],
              "set" if tally.ota_password else "none (no OTA updates)")
     server = await tally.start_server(args.host, args.port)
@@ -633,6 +784,7 @@ def main(argv=None):
     p.add_argument("--conf", help="the OTA= file (default: the systemd credential tally-wifi)")
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    quiet_state_reads()
     asyncio.run(_run(args))
     return 0
 

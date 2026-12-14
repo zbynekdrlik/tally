@@ -20,12 +20,15 @@ def _bash(script, *args, env=None):
 def _artifact(d, ver="3"):
     d.mkdir(parents=True)
     (d / "tally-firmware.bin").write_bytes(b"\xe9" + b"x" * 100)
+    # issue 1587: the ESP32-S3 images (merged for USB, the app for OTA) and their flasher
+    (d / "tally-firmware-esp32s3.bin").write_bytes(b"\xe9" + b"s" * 100)
+    (d / "tally-firmware-esp32s3-ota.bin").write_bytes(b"\xe9" + b"o" * 100)
     (d / "FIRMWARE_VERSION").write_text(ver + "\n")
     fl = d / "flasher"
-    (fl / "serial").mkdir(parents=True)
-    (fl / "espressif").mkdir()
-    (fl / "flasher_stub").mkdir()
-    for f in ("esptool.py", "espota.py", "serial/__init__.py"):
+    for sub in ("serial", "espressif", "flasher_stub", "esp32s3/esptool", "esp32s3/intelhex", "esp32s3/serial"):
+        (fl / sub).mkdir(parents=True)
+    for f in ("esptool.py", "espota.py", "serial/__init__.py", "esp32s3/esptool.py", "esp32s3/esptool/__init__.py",
+              "esp32s3/intelhex/__init__.py", "esp32s3/serial/__init__.py", "esp32s3/espota.py"):
         (fl / f).write_text("# stub\n")
     return d
 
@@ -104,7 +107,7 @@ def test_the_grade_reads_a_real_install_through_the_snippet(tmp_path):
               'b="$(bash -c "$(tally_fw_gather_snippet)")"; printf "%s\\n" "$b"; tally_fw_verdict "$b" "$2"')
     r = _bash(script, str(root), "3")
     lines = r.stdout.splitlines()
-    assert "FWVER 3" in lines and "FLASHER ok" in lines
+    assert "FWVER 3" in lines and "FLASHER ok" in lines and "FWS3 ok" in lines
     owner = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
     assert "CONF 600:%s" % owner in lines
     # the conf belongs to root on a box; here the test user, so the last row names the owner
@@ -113,7 +116,7 @@ def test_the_grade_reads_a_real_install_through_the_snippet(tmp_path):
 
 
 def test_verdict_rows():
-    good = "FWVER 3\nFWBIN 438000\nFLASHER ok\nCONF 600:root"
+    good = "FWVER 3\nFWBIN 438000\nFWS3 ok\nFLASHER ok\nCONF 600:root"
 
     def v(b, want="3"):
         return _bash('tally_fw_verdict "$1" "$2"', b, want).stdout.strip()
