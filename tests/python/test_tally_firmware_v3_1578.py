@@ -32,7 +32,8 @@ def test_fw_version_matches_the_version_file():
     # v8: the CPU stays at 240 MHz (80 MHz corrupted the LED stream with the WiFi on)
     # v9: a reset from the USB host restarts once, so the LEDs start clean
     # v10: a visible idle dot on the matrix
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "10"
+    # v11 (issue 1595): VERSION carries wififp=, the fingerprint of the stored WiFi
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "11"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
@@ -70,8 +71,8 @@ def test_set_id_is_usb_only_and_ram_only():
 def test_version_line_and_join_carry_id_source_and_version():
     s = _code()
     # issue 1587: both also name the board, last, so the v3 fields keep their place
-    # v5: then the light's letter
-    assert '"VERSION %d wifi=%s id=%d src=%s ota=%s board=%s letter=%c\\n"' in s
+    # v5: then the light's letter; v11 (issue 1595): wififp= right after wifi=
+    assert '"VERSION %d wifi=%s wififp=%s id=%d src=%s ota=%s board=%s letter=%c\\n"' in s
     join = _fn(s, "String joinText(")
     assert '"JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION)' in join
     assert '" board=" + BOARD_NAME' in join

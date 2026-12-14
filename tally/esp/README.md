@@ -115,7 +115,8 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
   The CI artifact `tally-firmware` (`build-firmware.sh`: `tally-firmware.bin`, `FIRMWARE_VERSION`,
   `flasher/` = esptool.py + pyserial + espota.py) is the ONE artifact of every light (one image set per
   board since issue 1587, see "Two boards").
-- **USB-only lines:** `VERSION?` -> `VERSION <v> wifi=set|none id=<n> src=usb|dip ota=set|none` (v4: `board=`);
+- **USB-only lines:** `VERSION?` -> `VERSION <v> wifi=set|none id=<n> src=usb|dip ota=set|none` (v4: `board=`;
+  v11, issue 1595: `wififp=<8 hex>|-` after `wifi=`, see "Firmware v11" below);
   `SET-ID <n>` (the cambox's camera number, RAM only, a change blinks the new id); `UPDATING` (violet
   "updating, do not unplug" until the flash resets the chip, back to normal after 2 min).
 - **JOIN** carries the fields: `JOIN <host> id=<n> src=usb|dip fw=<v>`; a v1/v2 light sends only the host.
@@ -143,3 +144,15 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
   v2 -> v3 over USB through `cambox_tally.py --device`, `SET-ID` in `VERSION`, and v3 -> v4 -> v3 over
   WiFi through `strih_tally.Tally.ota_round` (wait on program, push on gray, `Result: OK`, WiFi + OTA
   password kept across the update).
+
+## Firmware v11: which WiFi a light holds (issue 1595, owner 13.12.2026)
+
+- `VERSION` carries `wififp=`: the first 8 hex digits of SHA-256 over the raw bytes `ssid TAB password`
+  of the stored WiFi (`-` when none), from `WsTally/tally_wifi_fp.h`. It never carries the password.
+- The cambox computes the same over its credential and sends `SET-WIFI` when they differ, so a new rig
+  WiFi password reaches every light on a cambox USB. A WiFi-only light gets it by being plugged into any
+  cambox once.
+- A light stores ONE WiFi: change the cambox credential at or after the AP switch, never before, and
+  plug a WiFi-only light in only after the switch.
+- A `SET-WIFI` while a cambox has the radio off only stores the WiFi; the light joins it when USB goes
+  silent.

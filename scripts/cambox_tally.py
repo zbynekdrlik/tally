@@ -22,10 +22,16 @@ v4 (issue 1587, owner 10.12.2026): two boards. The old ESP8266 lights sit behind
 /dev/ttyUSB*), the new ESP32-S3 8x8 matrix lights on their native USB (Espressif, 303a, /dev/ttyACM*).
 The light's own `board=` in VERSION picks the image; a light that never answers is taken by its USB id.
 Each board has its image and its esptool in the artifact (BOARD_FLASH).
+
+v11 lights (issue 1595, owner 13.12.2026: the rig WiFi gets a new password): VERSION carries `wififp=`,
+the first 8 hex of SHA-256(ssid TAB password) of the WiFi the light stores. A light whose fingerprint
+is not the one of this cambox's credential gets SET-WIFI too, not only a light with `wifi=none`; a light
+without the field (v3..v10) keeps the old rule. The fingerprint never goes into the journal.
 """
 import argparse
 import base64
 import glob
+import hashlib
 import logging
 import os
 import re
@@ -220,9 +226,17 @@ FLASH_TIMEOUT_S = 180.0
 FLASH_BAUD = "230400"
 
 
+def wifi_fingerprint(ssid, password):
+    """issue 1595: the light's `wififp=` for a WiFi -- the first 8 hex of SHA-256 over the bytes
+    `ssid TAB password` (UTF-8, the bytes SET-WIFI sends; tally/esp/WsTally/tally_wifi_fp.h computes the
+    same on the light). Never the password itself, and never logged: it is a fast check of it."""
+    return hashlib.sha256(("%s\t%s" % (ssid, password)).encode()).hexdigest()[:8]
+
+
 def parse_version(line):
     """The light's `VERSION <n> wifi=.. id=.. [src=..] [ota=..] [board=..]` answer as a dict, else None.
-    src: usb / dip / nvs / none (default dip); board: default esp8266 (every v2 / v3 light is one)."""
+    src: usb / dip / nvs / none (default dip); board: default esp8266 (every v2 / v3 light is one);
+    wififp (v11, issue 1595): the stored WiFi's fingerprint, None when absent, '-' or malformed."""
     m = VERSION_RE.match(line.strip())
     if not m:
         return None
@@ -231,11 +245,13 @@ def parse_version(line):
         return None
     board = f.get("board", "")
     letter = f.get("letter", "")
+    wififp = f.get("wififp", "")
     return {"fw": int(m.group(1)), "wifi": f["wifi"], "id": int(f["id"]),
             "src": f.get("src") or "dip", "ota": "set" if f.get("ota") == "set" else "none",
             "board": board if re.fullmatch(r"[a-z0-9]{1,16}", board) else "esp8266",
             # v5 (issue 1587): the light's own letter, A-Z; '-' or absent = none
-            "letter": letter if re.fullmatch(r"[ABCDEFGHIJKLMNOPQRSTUVWXYZ]", letter) else None}
+            "letter": letter if re.fullmatch(r"[ABCDEFGHIJKLMNOPQRSTUVWXYZ]", letter) else None,
+            "wififp": wififp if re.fullmatch(r"[0123456789abcdef]{8}", wififp) else None}
 
 
 def camera_id(hostname):
@@ -338,6 +354,24 @@ class Keeper:
     def on_air(self):
         return self.cam_id is not None and self.cam_id in (self.pgm, self.pvw)
 
+    def wifi_state(self):
+        """issue 1595: what the light holds against this cambox's credential, in words for the journal
+        (one line per change), or None before its VERSION or without a credential."""
+        if self.info is None or not self.conf.get("SSID"):
+            return None
+        if self.info["wifi"] == "none":
+            return "no WiFi"
+        if self.info.get("wififp") is None:
+            return "a WiFi it cannot fingerprint (firmware v%d)" % self.info["fw"]
+        if self.info["wififp"] == wifi_fingerprint(self.conf["SSID"], self.conf.get("PASSWORD", "")):
+            return "the credential's WiFi"
+        return "another WiFi than the credential's"
+
+    def wifi_wanted(self):
+        """The light needs SET-WIFI: it holds none, or (v11, issue 1595) another WiFi than the
+        credential's. A light that cannot say which WiFi it holds is left on it, as before v11."""
+        return self.wifi_state() in ("no WiFi", "another WiFi than the credential's")
+
     def on_relay(self, text):
         cmd, _, arg = text.strip().partition(" ")
         if cmd in ("TALLY-PGM", "TALLY-PVW"):
@@ -419,11 +453,11 @@ class Keeper:
                     self.first_ask = now
             return out
         # A SET-WIFI / SET-OTA changes what VERSION reports: the light is asked again right after
-        # (reask), so a stored value is never sent once more on a stale `none` (each SET-WIFI is an
-        # EEPROM write + a WiFi reconnect). A light still reading none is retried after
-        # SET_SECRET_EVERY_S at most.
+        # (reask), so a stored value is never sent once more on a stale `none` or fingerprint (each
+        # SET-WIFI is an EEPROM write + a WiFi reconnect). A light still reading none, or still another
+        # WiFi's fingerprint (issue 1595), is retried after SET_SECRET_EVERY_S at most.
         secret = False
-        if self.info["wifi"] == "none" and self.conf.get("SSID"):
+        if self.wifi_wanted():
             if self.wifi_at is None or now - self.wifi_at >= SET_SECRET_EVERY_S:
                 out.append(("SET-WIFI %s\t%s\n" % (self.conf["SSID"], self.conf.get("PASSWORD", ""))).encode())
                 self.wifi_at = now
@@ -475,6 +509,8 @@ def light_log_line(line):
     name (WIFI-SET echoes it) and never the firmware's per-second chatter."""
     if line.startswith("WIFI-SET ok"):
         return "WIFI-SET ok"
+    # issue 1595: the WiFi fingerprint is a fast check of the password: the journal never gets its value
+    line = re.sub(r" wififp=[^ ]*", " wififp=(hidden)", line)
     for word in ("VERSION ", "ID-SET", "OTA-SET", "WIFI-SET", "refused", "[usb] UPDATING"):
         if line.startswith(word) or word == "refused" and word in line:
             return line
@@ -510,6 +546,7 @@ def run(args):
     last_ping = relay_retry = 0.0
     missing_logged = False
     held = None
+    wifi_logged = None  # issue 1595: the light's WiFi against the credential, one journal line per change
     LOG.info("camera id %s, credentials %s, firmware %s", args.id if args.id is not None else "none (no SET-ID)",
              ",".join(sorted(conf)) or "none", args.firmware_dir)
     while True:
@@ -536,6 +573,7 @@ def run(args):
             keeper.target = read_target(args.firmware_dir)[0]
             keeper.images = {b for b in BOARD_FLASH if board_image(args.firmware_dir, b)}
             keeper.reset(now, chip)
+            wifi_logged = None  # a (re)opened light may be another light
         if relay.sock is None and now >= relay_retry:
             try:
                 relay.connect()
@@ -567,6 +605,10 @@ def run(args):
                     logged = light_log_line(line)
                     if logged:
                         LOG.info("<- light %s", logged)
+                    state = keeper.wifi_state()
+                    if info is not None and state is not None and state != wifi_logged:
+                        LOG.info("light WiFi: %s", state)
+                        wifi_logged = state
             now = time.monotonic()
             reason = keeper.flash_reason(now, dev)
             if reason:
