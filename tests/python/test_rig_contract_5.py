@@ -321,3 +321,93 @@ def test_the_cambox_unit_keeps_its_state_and_the_release_carries_the_contract_mo
     assert "\nStateDirectory=cambox-tally\n" in unit
     assert "scripts/rig_contract.py" in (REPO / "scripts/package-release.sh").read_text()
     assert "\nStateDirectory=strih-tally\n" in (REPO / "systemd/strih-tally.service.in").read_text()
+
+
+# --- review 15.12.2026: on/off must never disagree with what runs ---------------------------------------
+
+def test_a_failed_on_leaves_the_service_off_and_a_retry_really_starts_it():
+    """The relay port taken while the service was off: the on fails, the service stays off (not "on" with
+    no relay), and a later on (port free again) starts the relay."""
+    import socket
+
+    async def go():
+        t = strih_tally.Tally("ws://127.0.0.1:9", retry_s=0.1)
+        srv = await t.start_server("127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        await t.set_on(False)
+        squatter = socket.socket()
+        squatter.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        squatter.bind(("127.0.0.1", port))
+        squatter.listen()
+        with pytest.raises(OSError):
+            await t.set_on(True)
+        assert t.on is False and t._tasks == [] and t._server is None
+        assert t.contract_status()["state"] == "off"
+        squatter.close()
+        await t.set_on(True)
+        assert t.on is True and t._server is not None and len(t._tasks) == 4
+        await t.close()
+    asyncio.run(go())
+
+
+def test_off_during_an_ota_push_kills_the_espota_child(tmp_path):
+    """Off cancels the OTA loop: the espota child must die with it (nothing sent to the rig)."""
+    fw = tmp_path / "fw"
+    (fw / "flasher").mkdir(parents=True)
+    pidfile = tmp_path / "espota.pid"
+    (fw / "flasher" / "espota.py").write_text(
+        "import os, time\ndef serve(*a, **k):\n    open(%r, 'w').write(str(os.getpid()))\n    time.sleep(60)\n"
+        % str(pidfile))
+    (fw / "tally-firmware.bin").write_bytes(b"\xe9" * 64)
+
+    async def go():
+        t = strih_tally.Tally("ws://127.0.0.1:9", retry_s=0.1, firmware_dir=str(fw), ota_password="pw")
+        push = asyncio.create_task(t.ota_push({"name": "ESP-1", "ip": "127.0.0.1"}, str(fw / "tally-firmware.bin"),
+                                              12, str(fw / "flasher")))
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text():
+                break
+            await asyncio.sleep(0.05)
+        pid = int(pidfile.read_text())
+        push.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await push
+        return pid
+
+    pid = asyncio.run(go())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and _alive(pid):
+        time.sleep(0.05)
+    assert not _alive(pid), "the espota child still runs after the OTA loop was cancelled"
+
+
+def _alive(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().split(")")[-1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_an_off_that_lands_while_the_relay_starts_wins():
+    """A PUT off during start_server's await: the start finishes first, then the off stops everything."""
+    async def go():
+        t = strih_tally.Tally("ws://127.0.0.1:9", retry_s=0.1)
+        start = asyncio.create_task(t.start_server("127.0.0.1", 0))
+        await asyncio.sleep(0)  # start_server is inside its await now
+        await t.set_on(False)
+        await start
+        assert t.on is False and t._tasks == [] and t._server is None
+        await t.close()
+    asyncio.run(go())
+
+
+def test_no_switch_after_the_service_began_to_stop():
+    async def go():
+        t = strih_tally.Tally("ws://127.0.0.1:9", retry_s=0.1)
+        await t.start_server("127.0.0.1", 0)
+        await t.close()
+        with pytest.raises(rig_contract.Refused, match="stopping"):
+            await t.set_on(False)
+        assert t._server is None and t._tasks == []
+    asyncio.run(go())
