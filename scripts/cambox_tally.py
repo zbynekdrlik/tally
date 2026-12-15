@@ -27,6 +27,12 @@ v11 lights (issue 1595, owner 13.12.2026: the rig WiFi gets a new password): VER
 the first 8 hex of SHA-256(ssid TAB password) of the WiFi the light stores. A light whose fingerprint
 is not the one of this cambox's credential gets SET-WIFI too, not only a light with `wifi=none`; a light
 without the field (v3..v10) keeps the old rule. The fingerprint never goes into the journal.
+
+Rig-service contract v2 (tally#5, dcontroller#260): `GET /api/status` + `PUT /api/state` on :9247
+(scripts/rig_contract.py, installed in /usr/local/lib/camera-box beside the firmware). `machine` from
+mediabox's /etc/mediabox/machine.json (else --machine-name / --machine-address). OFF = the light's tty
+closed (no device held; the light falls back to its own WiFi 5 s later), the relay left (nothing sent),
+a 1 s idle wait; the API stays up and reports off. Off is kept in the unit's StateDirectory.
 """
 import argparse
 import base64
@@ -41,7 +47,13 @@ import struct
 import subprocess
 import sys
 import termios
+import threading
 import time
+
+LIB_DIR = "/usr/local/lib/camera-box"  # rig_contract.py on a cambox (this script is /usr/local/sbin/cambox-tally)
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(LIB_DIR)
+import rig_contract  # noqa: E402 -- found beside this file (the repo) or in LIB_DIR (a cambox)
 
 LOG = logging.getLogger("cambox-tally")
 
@@ -538,7 +550,77 @@ def flash(fwdir, binp, dev, board="esp8266"):
     return r.returncode == 0, "rc=%d %s" % (r.returncode, tail)
 
 
-def run(args):
+SWITCH_TIMEOUT_S = 15.0
+
+
+class Gate:
+    """The contract's on/off between the API thread and the loop (tally#5). The API asks (`request`) and
+    waits until the loop has acted on it (`settle`); the loop's waits (`sleep`) end at once on a request."""
+
+    def __init__(self, state):
+        self.want = self.done = state
+        self._cond = threading.Condition()
+
+    def request(self, state, timeout=SWITCH_TIMEOUT_S):
+        """Ask the loop for `state` and wait until it acted. Raises rig_contract.Refused on a timeout (the
+        loop is busy, e.g. flashing the light) and takes the request back."""
+        with self._cond:
+            before = self.want
+            self.want = state
+            self._cond.notify_all()
+            if not self._cond.wait_for(lambda: self.done == state, timeout):
+                self.want = before
+                self._cond.notify_all()
+                raise rig_contract.Refused(f"the service did not take {state} within {timeout:.0f} s "
+                                           "(a firmware flash runs up to 3 min): try again")
+
+    def settle(self, state):
+        with self._cond:
+            if self.done != state:
+                self.done = state
+                self._cond.notify_all()
+
+    def sleep(self, seconds):
+        """Wait up to `seconds`, less when the state is asked to change."""
+        with self._cond:
+            self._cond.wait_for(lambda: self.want != self.done, seconds)
+
+
+def version():
+    """The deployed build: the first 12 hex of this file's sha256 (installed flat, no package version)."""
+    with open(__file__, "rb") as fh:
+        return "sha256:" + hashlib.sha256(fh.read()).hexdigest()[:12]
+
+
+def status_body(run_id, ver, on, cam_id, dev, keeper, relay_up):
+    """The contract status of this cambox's tally (tally#5), without the v2 stamp. Pure. warn = a light is on
+    USB but the relay is not connected (the light runs on its WiFi meanwhile)."""
+    problems = []
+    links = []
+    light = None
+    if on and dev is not None:
+        info = keeper.info or {}
+        light = {"tty": dev, "board": keeper.board(),
+                 **{k: info[k] for k in ("fw", "letter", "id", "src") if info.get(k) is not None}}
+        if not relay_up:
+            problems.append("the strih-tally relay is not connected: the light runs on its own WiFi")
+        detail = ("program" if keeper.cam_id is not None and keeper.cam_id == keeper.pgm else
+                  "preview" if keeper.cam_id is not None and keeper.cam_id == keeper.pvw else
+                  "off" if keeper.tally_known else "unknown")
+        links.append({"id": "tally-usb", "to": "cam%d" % cam_id if cam_id is not None else dev,
+                      "kind": "tally", "direction": "down", "health": "warn" if problems else "ok",
+                      "problems": list(problems), "detail": detail})
+    return {"app": "cambox-tally", "version": ver, "run_id": run_id, "health": "warn" if problems else "ok",
+            "problems": problems, "camera": cam_id, "light": light, "relay_connected": bool(on and relay_up),
+            "links": links}
+
+
+def run(args, gate=None, snapshot=None):
+    """The loop. `gate` = the contract's on/off (Gate), `snapshot` = a callable taking the status body
+    each pass (the API thread reads the last one)."""
+    gate = gate or Gate("on")
+    run_id = "%d-%d" % (os.getpid(), int(time.time()))
+    ver = version()
     relay = Relay(args.host, args.port, args.name)
     conf = read_conf(args.conf) if args.conf else {}
     keeper = Keeper(args.id, None, conf)
@@ -549,8 +631,33 @@ def run(args):
     wifi_logged = None  # issue 1595: the light's WiFi against the credential, one journal line per change
     LOG.info("camera id %s, credentials %s, firmware %s", args.id if args.id is not None else "none (no SET-ID)",
              ",".join(sorted(conf)) or "none", args.firmware_dir)
+    def publish(on):
+        if snapshot is not None:
+            snapshot(status_body(run_id, ver, on, args.id, dev if fd is not None else None, keeper,
+                                 relay.sock is not None))
+
     while True:
         now = time.monotonic()
+        publish(gate.done == "on")
+        if gate.want == "off":
+            if fd is not None or relay.sock is not None or gate.done != "off":
+                LOG.info("OFF: %s closed, the relay left (the light falls back to its own WiFi)",
+                         dev if fd is not None else "no light")
+                if fd is not None:
+                    os.close(fd)
+                fd = reader = None
+                relay.close()
+                keeper.relay_lost()
+                missing_logged = False
+                publish(False)  # the read-back after the change shows it
+                gate.settle("off")
+            gate.sleep(1.0)
+            continue
+        if gate.done != "on":
+            LOG.info("ON: looking for the light and the relay again")
+            publish(True)
+            gate.settle("on")
+            relay_retry = 0.0
         if fd is None:
             dev = args.device or find_light(args.glob or DEFAULT_GLOBS)
             if dev is None:
@@ -558,7 +665,7 @@ def run(args):
                     LOG.info("no tally light on USB (%s); checking every %.0f s",
                              " ".join(args.glob or DEFAULT_GLOBS), RETRY_S * 5)
                     missing_logged = True
-                time.sleep(RETRY_S * 5)
+                gate.sleep(RETRY_S * 5)
                 continue
             missing_logged = False
             try:
@@ -568,7 +675,7 @@ def run(args):
                 LOG.info("tally light on %s (USB says %s)", dev, chip)
             except OSError as exc:
                 LOG.warning("cannot open %s: %s; retry", dev, exc)
-                time.sleep(RETRY_S)
+                gate.sleep(RETRY_S)
                 continue
             keeper.target = read_target(args.firmware_dir)[0]
             keeper.images = {b for b in BOARD_FLASH if board_image(args.firmware_dir, b)}
@@ -658,7 +765,7 @@ def run(args):
             fd = reader = None
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     p.add_argument("--host", default="tally.lan")
     p.add_argument("--port", type=int, default=9240)
@@ -670,13 +777,30 @@ def main():
     p.add_argument("--firmware-dir", default="/usr/local/lib/camera-box/tally",
                    help="the installed tally-firmware artifact (FIRMWARE_VERSION, the bin, flasher/)")
     p.add_argument("--conf", help="the SSID/PASSWORD/OTA file (default: the systemd credential tally-wifi)")
-    args = p.parse_args()
+    rig_contract.add_arguments(p)
+    args = p.parse_args(argv)
     if args.id is None:
         args.id = camera_id(socket.gethostname())
     if args.conf is None and os.environ.get("CREDENTIALS_DIRECTORY"):
         args.conf = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "tally-wifi")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    run(args)
+    machine = rig_contract.machine_of(args)
+    last = {}
+
+    def snapshot(body):
+        last["body"] = body
+
+    switch = rig_contract.Switch(rig_contract.StateFile(rig_contract.state_path(args)), lambda st: gate.request(st))
+    gate = Gate(switch.state)
+    LOG.info("contract state %s (%s)", switch.state, switch.file.path or "not kept: no StateDirectory")
+    if switch.state == "off":
+        gate.done = "on"  # the loop's first pass closes nothing yet logs OFF once
+    api = rig_contract.ContractServer(
+        args.api_host, args.api_port,
+        lambda: rig_contract.stamp(last.get("body") or {"app": "cambox-tally", "health": "ok", "problems": []},
+                                   machine, switch.state), switch).start()
+    LOG.info("contract API on %s:%d", args.api_host, api.port)
+    run(args, gate, snapshot)
 
 
 if __name__ == "__main__":

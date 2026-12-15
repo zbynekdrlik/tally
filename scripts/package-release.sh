@@ -13,7 +13,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fw="${1:?usage: package-release.sh FIRMWARE_DIR OUT_DIR}"
 out="${2:?usage: package-release.sh FIRMWARE_DIR OUT_DIR}"
 IMAGES=(tally-firmware.bin tally-firmware-esp32s3.bin tally-firmware-esp32s3-ota.bin)
-SERVICE_FILES=(scripts/strih_tally.py scripts/strih_tally_decision.py scripts/cambox_tally.py
+SERVICE_FILES=(scripts/strih_tally.py scripts/strih_tally_decision.py scripts/rig_contract.py scripts/cambox_tally.py
   scripts/tally-set-id-of.py systemd/strih-tally.service.in systemd/strih-tally-mdns.service
   systemd/cambox-tally.service)
 

@@ -47,6 +47,13 @@ verify-strih item 42 (scripts/lib/strih-tally.sh).
     (OTA= of the systemd credential `tally-wifi`) reaches espota on stdin, never argv. TEST and
     EVENT alike (owner 8.12.2026).
 
+  * RIG-SERVICE CONTRACT v2 (tally#5, dcontroller#260): `GET /api/status` + `PUT /api/state` on :9247
+    (scripts/rig_contract.py, a port of its own: websockets serves GET only). `machine` from mediabox's
+    /etc/mediabox/machine.json (else --machine-name / --machine-address). OFF = the OBS client, the
+    resend / gray / OTA loops stopped and the :9240 relay closed (every light disconnected, nothing sent
+    to the rig, no OBS read); the contract API stays up and reports off. Off is kept in the unit's
+    StateDirectory (state.json), so it survives a restart and a reboot.
+
 One log line per state change, tally JOIN/leave, OBS connect/disconnect, transition and gray fallback.
 """
 import argparse
@@ -60,6 +67,7 @@ import signal
 import sys
 import time
 
+import rig_contract
 import strih_tally_decision as decision
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
@@ -367,6 +375,11 @@ class Tally:
         self._obs_ws = None
         self._tasks = []
         self._server = None
+        self._listen = None     # (host, port) of the relay, kept to start it again after an off
+        self.on = True          # the contract's on/off (tally#5); the relay + loops run only while on
+        self._switching = asyncio.Lock()  # start, on/off and close one at a time (review 15.12.2026)
+        self._closing = False
+        self.machine = None     # the contract's machine {name, addresses} (rig_contract.read_machine)
 
     # --- the relay -------------------------------------------------------------------------------
 
@@ -519,12 +532,24 @@ class Tally:
                                     self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted,
                                     drivers=self.drivers)
 
+    def contract_status(self):
+        """The contract v2 status (tally#5): status_json while on; while off the service is fine (health ok)
+        and holds no lamp link."""
+        if self.on:
+            body = self.status_json()
+        else:
+            body = {"app": "strih-tally", "version": _version(), "run_id": self.run_id, "health": "ok",
+                    "problems": [], "links": [], "obs_connected": False,
+                    "wanted": dict(sorted(self.wanted.items())), "set_number": decision.SET_NUMBER_HOW,
+                    "drivers": dict(sorted(self.drivers.items()))}
+        return rig_contract.stamp(body, self.machine, "on" if self.on else "off")
+
     def process_request(self, conn, request):
         path = request.path.split("?", 1)[0]
         if path == "/state":
             body = self.state_json()
         elif path == "/api/status":
-            body = self.status_json()
+            body = self.contract_status()
         else:
             return None
         resp = conn.respond(200, json.dumps(body) + "\n")
@@ -704,6 +729,14 @@ class Tally:
             LOG.warning("OTA %s %s FAILED: no result after %.0f s (killed); next try after an hour",
                         light["name"], light["ip"], OTA_TIMEOUT_S)
             return False
+        except asyncio.CancelledError:
+            # tally#5: an off (or the stop) cancels the OTA loop; the push must not run on without it
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            LOG.warning("OTA %s %s stopped: strih-tally is switching off or stopping (espota killed)",
+                        light["name"], light["ip"])
+            raise
         tail = " | ".join(ln for ln in out.decode("utf-8", "replace").splitlines()[-3:] if ln.strip())
         if proc.returncode == 0:
             LOG.info("OTA %s %s done: %s", light["name"], light["ip"], tail)
@@ -732,11 +765,30 @@ class Tally:
     # --- lifecycle -------------------------------------------------------------------------------
 
     async def start_server(self, host, port):
+        """Start the relay + the loops, unless the contract state is off (then only remember where)."""
+        async with self._switching:
+            self._listen = (host, port)
+            if not self.on:
+                LOG.info("strih-tally is OFF (contract state): the relay on :%d and the OBS client stay stopped", port)
+                return None
+            return await self._start()
+
+    async def _start(self):
+        host, port = self._listen
         self._server = await serve(self.handler, host, port, process_request=self.process_request,
                                    max_size=MAX_FRAME_BYTES)
+        self._listen = (host, self._server.sockets[0].getsockname()[1])  # port 0 (tests): the same one after an off
         self._tasks = [asyncio.create_task(c) for c in (self.obs_loop(), self.resend_loop(), self.fallback_loop(),
                                                         self.ota_loop())]
         return self._server
+
+    async def _halt(self):
+        """Stop the loops and close the relay (every light disconnected)."""
+        await self.stop()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
 
     async def stop(self):
         for task in self._tasks:
@@ -747,6 +799,52 @@ class Tally:
         self._tasks = []
         if self._obs_ws is not None:
             await self._obs_ws.close()
+
+    async def set_on(self, on):
+        """The contract's switch (tally#5). Off: the loops stop, the relay closes (every light is
+        disconnected), nothing is known about OBS any more. On: the relay and the loops start again."""
+        async with self._switching:
+            if self._closing:
+                raise rig_contract.Refused("strih-tally is stopping")
+            if on == self.on:
+                return
+            if on:
+                await self._switch_on()
+            else:
+                await self._switch_off()
+
+    async def _switch_on(self):
+        """Start the relay + the loops; on any failure everything started is stopped again and the
+        service stays off (review 15.12.2026: never "on" with no relay)."""
+        if self._listen is not None:
+            try:
+                await self._start()
+            except BaseException as exc:
+                LOG.warning("ON failed: %s; strih-tally stays off", exc or type(exc).__name__)
+                await self._halt()
+                raise
+        self.on = True
+        LOG.info("ON: the relay on :%s and the OBS client started", self._listen and self._listen[1])
+
+    async def _switch_off(self):
+        self.on = False
+        await self._halt()
+        dropped = len(self.clients)
+        for conn in list(self.clients):
+            self._forget(conn)
+        self._check_duplicates()
+        self.state = None
+        self.obs_connected = False
+        self.in_transition = False
+        self.gray_sent = False
+        LOG.info("OFF: the relay is closed (%d client(s) disconnected), the OBS client and the OTA stopped",
+                 dropped)
+
+    async def close(self):
+        """The process ends: everything that runs stops; no switch is taken any more."""
+        async with self._switching:
+            self._closing = True
+            await self._halt()
 
 
 async def _run(args):
@@ -759,17 +857,59 @@ async def _run(args):
                   wanted_path=os.path.join(state_dir, "wanted.json") if state_dir else None)
     LOG.info("tally firmware %s: v%s, OTA password %s", args.firmware_dir, read_target(args.firmware_dir)[0],
              "set" if tally.ota_password else "none (no OTA updates)")
-    server = await tally.start_server(args.host, args.port)
-    LOG.info("strih-tally listening on %s:%d (OBS %s)", args.host, args.port, args.obs)
-    stop = asyncio.Event()
     loop = asyncio.get_running_loop()
+    tally.machine = rig_contract.machine_of(args)
+    switch = contract_switch(tally, loop, args)
+    await tally.start_server(args.host, args.port)
+    contract = contract_server(tally, loop, args, switch)
+    LOG.info("strih-tally %s on %s:%d (OBS %s), contract API on %s:%d", "listening" if tally.on else "OFF",
+             args.host, args.port, args.obs, args.api_host, contract.port)
+    stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     await stop.wait()
     LOG.info("strih-tally stopping")
-    await tally.stop()
-    server.close()
-    await server.wait_closed()
+    contract.close()
+    await tally.close()
+
+
+SWITCH_TIMEOUT_S = 20.0
+
+
+def contract_switch(tally, loop, args):
+    """The contract's Switch (tally#5): the kept state decides whether the relay starts; a change runs
+    set_on in the event loop. A switch that fails or times out is refused, and the service's own
+    `tally.on` (what runs) stays what the status reports."""
+    def apply(state):
+        fut = asyncio.run_coroutine_threadsafe(tally.set_on(state == "on"), loop)
+        try:
+            fut.result(SWITCH_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 -- a failed switch is refused, with its reason
+            fut.cancel()
+            LOG.warning("switching %s failed: %s", state, exc or type(exc).__name__)
+            raise rig_contract.Refused(f"switching {state} failed: {exc or type(exc).__name__}") from exc
+        if tally.on != (state == "on"):
+            raise rig_contract.Refused(f"strih-tally did not switch {state}")
+
+    switch = rig_contract.Switch(rig_contract.StateFile(rig_contract.state_path(args)), apply)
+    tally.on = switch.state == "on"
+    LOG.info("contract state %s (%s)", switch.state, switch.file.path or "not kept: no StateDirectory")
+    return switch
+
+
+def contract_server(tally, loop, args, switch):
+    """The contract API thread: it reads the status in the event loop (started after the relay)."""
+    async def read():
+        return tally.contract_status()
+
+    return rig_contract.ContractServer(
+        args.api_host, args.api_port,
+        lambda: asyncio.run_coroutine_threadsafe(read(), loop).result(SWITCH_TIMEOUT_S), switch).start()
+
+
+def start_contract(tally, loop, args):
+    """Both halves at once (tests; _run starts the server after the relay)."""
+    return contract_server(tally, loop, args, contract_switch(tally, loop, args))
 
 
 def main(argv=None):
@@ -782,6 +922,7 @@ def main(argv=None):
     p.add_argument("--retry-s", type=float, default=2.0)
     p.add_argument("--firmware-dir", default=FIRMWARE_DIR)
     p.add_argument("--conf", help="the OTA= file (default: the systemd credential tally-wifi)")
+    rig_contract.add_arguments(p)
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     quiet_state_reads()

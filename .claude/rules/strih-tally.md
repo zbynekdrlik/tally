@@ -3,6 +3,7 @@ paths:
   - "scripts/strih_tally.py"
   - "scripts/strih_tally_decision.py"
   - "scripts/cambox_tally.py"
+  - "scripts/rig_contract.py"
   - "scripts/tally-set-id-of.py"
   - "scripts/package-release.sh"
   - "systemd/**"
@@ -368,3 +369,36 @@ The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `S
 - Proven 12.12.2026 by forcing the probe to fail: an ssh to strih-snv landed there from companion-snv's
   LAN address, and the same jump reached CAM7.
 - Over mobile data keep transfers small (a firmware image, scripts); never video.
+
+## Rig-service contract v2: the machine + on/off (tally#5, dcontroller#260, owner 14.12.2026)
+
+The contract text lives in dcontroller (`docs/rig-service-contract.md`); never restate its fields here.
+The rules the code keeps:
+
+- **ONE implementation, `scripts/rig_contract.py`** (stdlib), used by both services: `GET /api/status`
+  (the service's status + `contract: 2`, `machine`, `state`, `switchable: true`) and `PUT /api/state` on
+  **TCP 9247** (`--api-port`). Not :9240: websockets 15 parses GET only (`http11.py` "unsupported HTTP
+  method"), so a PUT never reaches the relay port. Not 9241: espota's host port for the strih OTA.
+  strih-tally's `:9240 /api/status` stays (same body while on) for the readers that use it today.
+- **machine** = mediabox's `/etc/mediabox/machine.json` `{name, addresses}`, else `--machine-name` +
+  `--machine-address` (repeatable); never the hostname. Neither = no `machine` field (contract §7), one
+  WARNING at start. Addresses: IPv4 only, no loopback / link-local.
+- **Off, strih-tally:** the OBS client, the resend / gray / OTA loops cancelled, the :9240 relay closed
+  (every light disconnected), state forgotten; `health: ok`, no links. On = `_start()` again on the same
+  port. **Off, cambox-tally:** the light's tty closed (it falls back to its own WiFi after 5 s), the relay
+  left, a `Gate.sleep(1)` idle loop; `health: ok`, `light: null`.
+- **Kept across a restart:** `state.json` in the unit's StateDirectory (`strih-tally`, `cambox-tally`),
+  fsync + rename, a broken file kept as `.bad` and read as on. No StateDirectory = an off is REFUSED
+  (400): an off that a restart would undo is not an off.
+- **One change at a time:** a second PUT while one applies = 409, nothing queues. cambox-tally's loop can be
+  inside a firmware flash (up to 3 min): the PUT waits `SWITCH_TIMEOUT_S` (15 s), then 400 "try again" and
+  the request is taken back. Every applied change is logged `state on -> off by <ip> (<User-Agent>)`.
+- **No write token** (the rig LAN already takes the relay's unauthenticated `SET-ID-OF`); if one comes it
+  lives in a root-only credential, never a log (§5).
+- **A test that runs a service's `main()` passes `--api-port 0 --machine-file ''`**: the default 9247 is
+  shared, so two parallel pytest workers collide on it (found with `-n auto`).
+- **Install (camera-box's):** `rig_contract.py` goes beside `strih_tally.py` in `/usr/local/lib/camera-box`,
+  and on the cambox into `/usr/local/lib/camera-box` too (cambox-tally, installed as
+  `/usr/local/sbin/cambox-tally`, adds that dir to `sys.path`).
+- Tests: `tests/python/test_rig_contract_5.py` (machine, state file, the HTTP codes, 409, strih off/on with
+  a real relay, the cambox loop releasing a pty light).
