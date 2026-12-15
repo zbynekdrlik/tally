@@ -33,7 +33,8 @@ def test_fw_version_matches_the_version_file():
     # v9: a reset from the USB host restarts once, so the LEDs start clean
     # v10: a visible idle dot on the matrix
     # v11 (issue 1595): VERSION carries wififp=, the fingerprint of the stored WiFi
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "11"
+    # v12 (tally#1, tally#2): LINK to the relay, roaming to a stronger AP, the S3 heat guard
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "12"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():

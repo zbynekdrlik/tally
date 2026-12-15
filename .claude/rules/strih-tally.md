@@ -406,3 +406,18 @@ The rules the code keeps:
   `/usr/local/sbin/cambox-tally`, adds that dir to `sys.path`).
 - Tests: `tests/python/test_rig_contract_5.py` (machine, state file, the HTTP codes, 409, strih off/on with
   a real relay, the cambox loop releasing a pty light).
+
+## v12: LINK, roaming, the heat guard (tally#1, tally#2, 15.12.2026)
+
+- **`LINK` is a light-to-strih report, never relayed**: strih-tally handles it BEFORE the relay filter
+  (`decision.parse_link`, out-of-range fields dropped) and stores it on the light; `rssi_dbm` / `temp_c`
+  are in every lamp link (None until a v12 light reports). Add a new light-only report the same way.
+- **Roam decision is pure** (`tally_roam.h`, host-tested as C and C++): weak = below -70 dBm, move only
+  to the same SSID, another BSSID, >= 8 dB stronger (no hopping); the scan is async and freed on every
+  path; never while a cambox holds the radio off.
+- **Heat guard** steps the S3's `heat_cap` (starts at `BRIGHTNESS_CAP`, only ever lower) and redraws on a
+  step change; the ESP8266 has no sensor, its cap never moves.
+- **Still a bench item:** a real heat soak and a real roam between two APs of the rig WiFi; the code is
+  proven by host tests + the CI build of both images only.
+- Tests: `tests/python/test_tally_roam_heat_12.py`.
+
