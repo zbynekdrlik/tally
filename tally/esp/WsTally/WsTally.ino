@@ -875,22 +875,42 @@ void setup() {
 
 unsigned long lastLinkLog = 0;
 
-// tally#1 (v12): a weak link looks for a stronger AP of the same WiFi, at most once a minute
+// tally#1 (v12): a weak link looks for a stronger AP of the same WiFi. Never while this light shows
+// program or preview (a roam drops the link for seconds), at most once a minute, and 10 min after a scan
+// found nothing better (each scan leaves the channel for seconds) -- review 15.12.2026.
 #define ROAM_SCAN_EVERY_MS 60000
+#define ROAM_STAY_BACKOFF_MS 600000
+#define ROAM_SCAN_TIMEOUT_MS 15000
+#define ROAM_UNPIN_AFTER_MS 15000
 #define ROAM_MAX_APS 16
 unsigned long last_roam_scan = 0;
+unsigned long roam_wait_ms = ROAM_SCAN_EVERY_MS;
 bool roam_scanning = false;
+unsigned long roam_pinned_at = 0; // a roam's begin() with a BSSID pins the station to that AP
+bool roam_pinned = false;
+
+bool onAir() {
+  return tally_id != 0 && (pgm == tally_id || pvw == tally_id);
+}
 
 void roamCheck(unsigned long now) {
   if (!roam_scanning) {
-    if (wifi_off || WiFi.status() != WL_CONNECTED || !wifi_ssid[0]) return;
+    if (wifi_off || WiFi.status() != WL_CONNECTED || !wifi_ssid[0] || onAir()) return;
     int rssi = (int)WiFi.RSSI();
     if (rssi == 0 || rssi >= TALLY_ROAM_WEAK_DBM) return;
-    if (last_roam_scan != 0 && (unsigned long)(now - last_roam_scan) < ROAM_SCAN_EVERY_MS) return;
+    if (last_roam_scan != 0 && (unsigned long)(now - last_roam_scan) < roam_wait_ms) return;
     last_roam_scan = now;
+    roam_wait_ms = ROAM_SCAN_EVERY_MS;
     USE_SERIAL.printf("[roam] t=%lus rssi=%d is weak: scanning for a stronger AP\n", now / 1000, rssi);
     WiFi.scanNetworks(true); // async: the loop keeps running
     roam_scanning = true;
+    return;
+  }
+  // ESP8266: a radio switched off mid-scan may never report the scan done
+  if (wifi_off || (unsigned long)(now - last_roam_scan) > ROAM_SCAN_TIMEOUT_MS) {
+    USE_SERIAL.printf("[roam] scan dropped (%s)\n", wifi_off ? "radio off" : "no result in 15 s");
+    WiFi.scanDelete();
+    roam_scanning = false;
     return;
   }
   int n = WiFi.scanComplete();
@@ -900,46 +920,75 @@ void roamCheck(unsigned long now) {
     USE_SERIAL.printf("[roam] scan failed (%d)\n", n);
     return;
   }
-  if (wifi_off || WiFi.status() != WL_CONNECTED) { // a cambox took the light meanwhile, or the link fell
+  if (WiFi.status() != WL_CONNECTED || onAir()) { // the link fell, or the camera went on air meanwhile
     WiFi.scanDelete();
     return;
   }
-  int count = n < ROAM_MAX_APS ? n : ROAM_MAX_APS;
+  const uint8_t *now_bssid = WiFi.BSSID();
+  if (now_bssid == NULL) {
+    WiFi.scanDelete();
+    return;
+  }
+  uint8_t cur[6];
+  memcpy(cur, now_bssid, 6);
+  // the whole scan, only this light's WiFi kept (a venue has more networks than ROAM_MAX_APS)
+  String ssid(wifi_ssid);
+  int count = 0;
   int rssis[ROAM_MAX_APS];
   uint8_t bssids[ROAM_MAX_APS * 6];
   uint8_t same[ROAM_MAX_APS];
-  for (int i = 0; i < count; i++) {
-    rssis[i] = (int)WiFi.RSSI(i);
-    memcpy(bssids + 6 * i, WiFi.BSSID(i), 6);
-    same[i] = WiFi.SSID(i) == String(wifi_ssid) ? 1 : 0;
+  int32_t chans[ROAM_MAX_APS];
+  for (int i = 0; i < n && count < ROAM_MAX_APS; i++) {
+    if (WiFi.SSID(i) != ssid) continue;
+    rssis[count] = (int)WiFi.RSSI(i);
+    memcpy(bssids + 6 * count, WiFi.BSSID(i), 6);
+    same[count] = 1;
+    chans[count] = WiFi.channel(i);
+    count++;
   }
-  uint8_t cur[6];
-  memcpy(cur, WiFi.BSSID(), 6);
+  WiFi.scanDelete();
   int cur_rssi = (int)WiFi.RSSI();
   int pick = tally_roam_pick(cur_rssi, cur, count, rssis, bssids, same);
   if (pick < 0) {
-    USE_SERIAL.printf("[roam] staying at rssi=%d: no AP of this WiFi %d dB stronger (%d seen)\n", cur_rssi,
-                      TALLY_ROAM_MARGIN_DB, n);
-  } else {
-    int32_t ch = WiFi.channel(pick);
-    uint8_t target[6];
-    memcpy(target, bssids + 6 * pick, 6);
-    USE_SERIAL.printf("[roam] moving rssi=%d -> %d to %02x:%02x:%02x:%02x:%02x:%02x ch=%d\n", cur_rssi, rssis[pick],
-                      target[0], target[1], target[2], target[3], target[4], target[5], (int)ch);
-    WiFi.scanDelete();
-    WiFi.begin(wifi_ssid, wifi_pass, ch, target);
+    roam_wait_ms = ROAM_STAY_BACKOFF_MS;
+    USE_SERIAL.printf("[roam] staying at rssi=%d: no AP of this WiFi %d dB stronger (%d of %d seen); next "
+                      "scan in 10 min\n", cur_rssi, TALLY_ROAM_MARGIN_DB, count, n);
     return;
   }
-  WiFi.scanDelete();
+  int32_t ch = chans[pick];
+  uint8_t target[6];
+  memcpy(target, bssids + 6 * pick, 6);
+  USE_SERIAL.printf("[roam] moving rssi=%d -> %d to %02x:%02x:%02x:%02x:%02x:%02x ch=%d\n", cur_rssi, rssis[pick],
+                    target[0], target[1], target[2], target[3], target[4], target[5], (int)ch);
+  WiFi.disconnect(); // like SET-WIFI: begin() alone may keep the live association
+  WiFi.begin(wifi_ssid, wifi_pass, ch, target);
+  roam_pinned = true;
+  roam_pinned_at = now;
+}
+
+// tally#1 (v12): a roam pins the station to one AP; auto-reconnect then never tries another. 15 s without
+// a link after a roam (the AP rejected the join, rebooted, or the camera walked away): join the WiFi
+// without a BSSID again. A connected light keeps the pin until its next drop, then this frees it.
+void roamUnpin(unsigned long now) {
+  if (!roam_pinned || wifi_off) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    roam_pinned_at = now;
+    return;
+  }
+  if ((unsigned long)(now - roam_pinned_at) < ROAM_UNPIN_AFTER_MS) return;
+  USE_SERIAL.printf("[roam] no link 15 s after a roam: joining %s on any AP again\n", wifi_ssid);
+  roam_pinned = false;
+  WiFi.disconnect();
+  WiFi.begin(wifi_ssid, wifi_pass);
 }
 
 // tally#2 (v12): the S3's brightness cap follows the chip temperature; a step change is logged and redrawn
 void heatGuard(float temp_c) {
 #if LED_MATRIX
-  int step = tally_heat_step(temp_c);
+  int step = tally_heat_step_next(heat_step, temp_c); // hysteresis: no pumping around 70 / 80 C
   if (step == heat_step) return;
   heat_step = step;
-  heat_cap = tally_heat_cap(BRIGHTNESS_CAP, temp_c);
+  heat_cap = tally_heat_cap_at(BRIGHTNESS_CAP, step);
   USE_SERIAL.printf("[heat] temp=%.0f C: brightness cap %d of 255 (%s)\n", temp_c, (int)heat_cap,
                     step == 0 ? "cool" : step == 1 ? "warm, halved" : "hot, a quarter");
   signal_color = 1; // not a real colour: redrawn at the new brightness
@@ -996,6 +1045,7 @@ void loop() {
     sendLink(temp_c);
   }
   roamCheck(currentMillis);
+  roamUnpin(currentMillis);
 
 	if(WiFi.status() == WL_CONNECTED) {
     webSocket.loop();

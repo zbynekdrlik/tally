@@ -415,7 +415,13 @@ The rules the code keeps:
 - **Roam decision is pure** (`tally_roam.h`, host-tested as C and C++): weak = below -70 dBm, move only
   to the same SSID, another BSSID, >= 8 dB stronger (no hopping); the scan is async and freed on every
   path; never while a cambox holds the radio off.
-- **Heat guard** steps the S3's `heat_cap` (starts at `BRIGHTNESS_CAP`, only ever lower) and redraws on a
+- **A roam pins the station** (`begin()` with a BSSID; auto-reconnect then tries only that AP):
+  `roamUnpin` joins without a BSSID after 15 s with no link. A roam disconnects first, null-checks
+  `WiFi.BSSID()`, reads the WHOLE scan (keeps only its own SSID), never scans or moves while the light
+  shows pgm / pvw (`onAir()`), backs off 10 min after a scan with nothing better, and drops a scan with no
+  result in 15 s (an ESP8266 radio switched off mid-scan never reports done). Review 15.12.2026.
+- **Heat guard** steps the S3's `heat_cap` (starts at `BRIGHTNESS_CAP`, only ever lower; 3 C hysteresis via
+  `tally_heat_step_next`; NAN or the -273 sentinel never moves it) and redraws on a
   step change; the ESP8266 has no sensor, its cap never moves.
 - **Still a bench item:** a real heat soak and a real roam between two APs of the rig WiFi; the code is
   proven by host tests + the CI build of both images only.

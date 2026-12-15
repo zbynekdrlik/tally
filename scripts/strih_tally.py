@@ -473,7 +473,9 @@ class Tally:
                     if decision.is_bridge(name):
                         self.lights.pop(conn, None)
                     else:
-                        self.lights[conn] = {"name": name, "ip": peer,
+                        # a JOIN again (after SET-ID) keeps the light's last LINK report (tally#1/#2)
+                        kept = {k: v for k, v in self.lights.get(conn, {}).items() if k in ("rssi_dbm", "temp_c")}
+                        self.lights[conn] = {"name": name, "ip": peer, **kept,
                                              "id": fields.get("id") or decision.lamp_id(name),
                                              "src": fields.get("src"), "fw": fields.get("fw")}
                         if "board" in fields:  # v4 (issue 1587); a v3 light is an ESP8266

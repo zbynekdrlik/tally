@@ -165,8 +165,8 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
   sends none.
 - **Roaming** (`WsTally/tally_roam.h`, pure C): when the link is weaker than -70 dBm, at most once a
   minute, the light scans in the background and moves to an AP of the SAME WiFi at least 8 dB stronger
-  (`WiFi.begin(ssid, pass, channel, bssid)`). `[roam]` lines on the USB log. The S3 also joins the
+  (`WiFi.begin(ssid, pass, channel, bssid)`), never while it shows program or preview, 10 min after a scan with nothing better; 15 s without a link after a roam it joins any AP of the WiFi again. `[roam]` lines on the USB log. The S3 also joins the
   strongest AP at the start (`WIFI_CONNECT_AP_BY_SIGNAL`, all-channel scan).
 - **Heat guard (S3):** the brightness cap follows the chip temperature: 24/255 below 70 C, half from
-  70 C, a quarter from 80 C, never under 6/255 (the light never goes dark). `[heat]` line per step.
+  70 C, a quarter from 80 C, never under 6/255 (the light never goes dark); back down only 3 C under a step. `[heat]` line per step.
 
