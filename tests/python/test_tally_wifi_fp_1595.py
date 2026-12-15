@@ -316,7 +316,7 @@ def test_the_service_moves_a_light_to_the_credentials_wifi_on_a_pty(tmp_path):
         "import sys\nimport importlib.util\n"
         "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ct)\nct.VERSION_ASK_EVERY_S = 0.2\n"
-        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
+        "sys.argv = ['ct', '--api-port', '0', '--machine-file', '', '--name', 'cam4-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
         " '--id', '4', '--firmware-dir', %r, '--conf', %r]\nct.main()\n"
         % (str(SCRIPT), port, dev, str(fw), str(conf)))
     p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

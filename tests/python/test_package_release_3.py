@@ -38,7 +38,7 @@ def test_the_release_carries_the_firmware_dir_the_images_the_service_and_their_s
         assert t.extractfile("tally-firmware/tally-firmware.bin").read() == b"\xe9tally-firmware.bin"
     with tarfile.open(out / f"tally-service-{VER}.tar.gz") as t:
         assert set(t.getnames()) == {
-            "scripts/strih_tally.py", "scripts/strih_tally_decision.py", "scripts/cambox_tally.py",
+            "scripts/strih_tally.py", "scripts/strih_tally_decision.py", "scripts/rig_contract.py", "scripts/cambox_tally.py",
             "scripts/tally-set-id-of.py", "systemd/strih-tally.service.in", "systemd/strih-tally-mdns.service",
             "systemd/cambox-tally.service"}
         assert t.extractfile("scripts/strih_tally.py").read() == (REPO / "scripts/strih_tally.py").read_bytes()

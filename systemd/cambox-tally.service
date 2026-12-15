@@ -26,6 +26,8 @@ DynamicUser=yes
 SupplementaryGroups=dialout
 # v3: SSID / PASSWORD / OTA for SET-WIFI / SET-OTA (root 0600; setup-device always writes the file)
 LoadCredential=tally-wifi:/etc/camera-box/tally-wifi.conf
+# tally#5: the rig-service contract's on/off (state.json) survives a restart and a reboot; the API is on :9247
+StateDirectory=cambox-tally
 CPUAffinity=0 1 2
 Nice=10
 

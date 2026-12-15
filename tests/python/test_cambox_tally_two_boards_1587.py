@@ -203,7 +203,7 @@ def test_a_silent_s3_on_its_native_usb_gets_the_merged_image_end_to_end(tmp_path
         "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ct)\nct.VERSION_WAIT_S = 1.0\nct.VERSION_ASK_EVERY_S = 0.3\n"
         "ct.light_chip = lambda dev, sysfs='/sys': 'esp32s3'\n"
-        "sys.argv = ['ct', '--name', 'cam6-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
+        "sys.argv = ['ct', '--api-port', '0', '--machine-file', '', '--name', 'cam6-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
         " '--id', '6', '--firmware-dir', %r]\nct.main()\n"
         % (str(SCRIPT), relay.getsockname()[1], dev, str(fw)))
     p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

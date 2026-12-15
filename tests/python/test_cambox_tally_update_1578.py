@@ -286,7 +286,7 @@ def test_the_service_flashes_a_silent_light_on_a_pty_end_to_end(tmp_path, one_wr
         "import sys\nsys.path.insert(0, %r)\nimport importlib.util\n"
         "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ct)\nct.VERSION_WAIT_S = 1.0\nct.VERSION_ASK_EVERY_S = 0.3\n"
-        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
+        "sys.argv = ['ct', '--api-port', '0', '--machine-file', '', '--name', 'cam4-usb', '--host', '127.0.0.1', '--port', '%d', '--device', %r,"
         " '--id', '4', '--firmware-dir', %r]\nct.main()\n"
         % (str(SCRIPT.parent), str(SCRIPT), relay.getsockname()[1], dev, str(fw)))
     p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -326,7 +326,7 @@ def test_without_the_relay_a_silent_light_is_never_flashed_on_a_pty(tmp_path):
         "import sys\nsys.path.insert(0, %r)\nimport importlib.util\n"
         "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ct)\nct.VERSION_WAIT_S = 0.5\nct.VERSION_ASK_EVERY_S = 0.2\n"
-        "sys.argv = ['ct', '--name', 'cam4-usb', '--host', '192.0.2.1', '--port', '9', '--device', %r,"
+        "sys.argv = ['ct', '--api-port', '0', '--machine-file', '', '--name', 'cam4-usb', '--host', '192.0.2.1', '--port', '9', '--device', %r,"
         " '--id', '4', '--firmware-dir', %r]\nct.main()\n" % (str(SCRIPT.parent), str(SCRIPT), dev, str(fw)))
     p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
