@@ -393,6 +393,10 @@ The rules the code keeps:
 - **One change at a time:** a second PUT while one applies = 409, nothing queues. cambox-tally's loop can be
   inside a firmware flash (up to 3 min): the PUT waits `SWITCH_TIMEOUT_S` (15 s), then 400 "try again" and
   the request is taken back. Every applied change is logged `state on -> off by <ip> (<User-Agent>)`.
+- **On/off must always match what runs** (review 15.12.2026): strih-tally's `start_server`, `set_on`
+  and `close` run under ONE `asyncio.Lock`; an on whose relay start fails stops what it started and
+  stays off; no switch is taken once `close()` began; the contract API starts AFTER the relay; a
+  cancelled OTA push kills its espota child (off = nothing sent to the rig).
 - **No write token** (the rig LAN already takes the relay's unauthenticated `SET-ID-OF`); if one comes it
   lives in a root-only credential, never a log (§5).
 - **A test that runs a service's `main()` passes `--api-port 0 --machine-file ''`**: the default 9247 is
