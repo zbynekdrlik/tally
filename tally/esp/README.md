@@ -86,6 +86,7 @@ The lights are Wemos D1 mini boards with a CH340 USB serial chip (`/dev/ttyUSB*`
 | `TALLY-TRS` | server -> tally | transition in progress: red when the id is program, preview or the previous program |
 | `TALLY-LOCK 1\|0` | any client -> tally | yellow lock on / off |
 | `SET-LUMINANCE <50..255>` | any client -> tally | brightness, stored in EEPROM |
+| `LINK rssi=<dBm> [temp=<C>]` | tally -> server (v12) | every 10 s: the light's WiFi signal and, on the S3, its chip temperature; strih-tally keeps it, never relays it |
 
 Colour after PGM/PVW: red when program == id, else green when preview == id, else gray (one LED).
 Status blinks: blue = no WiFi, orange = no WebSocket. The server sends `TALLY-PVW` before
@@ -156,3 +157,16 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
   plug a WiFi-only light in only after the switch.
 - A `SET-WIFI` while a cambox has the radio off only stores the WiFi; the light joins it when USB goes
   silent.
+
+## Firmware v12: link report, roaming, heat guard (tally#1, tally#2, 15.12.2026)
+
+- **`LINK rssi=<dBm> [temp=<C>]`** to the relay every 10 s (temp on the S3 only). strih-tally shows them
+  per light as `rssi_dbm` / `temp_c` in `/api/status` links; a light on a cambox USB with its radio off
+  sends none.
+- **Roaming** (`WsTally/tally_roam.h`, pure C): when the link is weaker than -70 dBm, at most once a
+  minute, the light scans in the background and moves to an AP of the SAME WiFi at least 8 dB stronger
+  (`WiFi.begin(ssid, pass, channel, bssid)`), never while it shows program or preview, 10 min after a scan with nothing better; 15 s without a link after a roam it joins any AP of the WiFi again. `[roam]` lines on the USB log. The S3 also joins the
+  strongest AP at the start (`WIFI_CONNECT_AP_BY_SIGNAL`, all-channel scan).
+- **Heat guard (S3):** the brightness cap follows the chip temperature: 24/255 below 70 C, half from
+  70 C, a quarter from 80 C, never under 6/255 (the light never goes dark); back down only 3 C under a step. `[heat]` line per step.
+

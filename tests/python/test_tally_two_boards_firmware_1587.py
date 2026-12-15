@@ -126,7 +126,10 @@ def test_every_draw_is_capped_for_the_usb_power_budget():
     assert "setBrightness(luminance)" not in s       # SET-LUMINANCE never reaches the LEDs uncapped
     assert re.findall(r"setBrightness\((.*?)\);", s) == ["cappedBrightness(luminance)"] * 2
     cap = _fn(s, "uint8_t cappedBrightness(")
-    assert "(lumi * BRIGHTNESS_CAP) / 255" in cap
+    # tally#2 (v12): the cap is the heat guard's, which starts at BRIGHTNESS_CAP and only ever steps DOWN
+    # (tally_heat_cap, tests/python/test_tally_roam_heat_12.py)
+    assert "(lumi * heat_cap) / 255" in cap
+    assert "uint8_t heat_cap = BRIGHTNESS_CAP;" in s
 
 
 def test_the_ring_shapes_map_to_the_matrix():
@@ -254,8 +257,8 @@ def test_the_build_ships_both_image_sets_and_both_flashers(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     builds = [json.loads(x) for x in (tmp_path / "acli.log").read_text().splitlines()]
     assert [b["fqbn"] for b in builds] == ["esp8266:esp8266:d1_mini", "esp32:esp32:esp32s3:CDCOnBoot=cdc"]
-    # never secrets.h; issue 1595: + the WiFi fingerprint header
-    assert all(b["files"] == ["WsTally.ino", "tally_matrix.h", "tally_wifi_fp.h"] for b in builds)
+    # never secrets.h; issue 1595: + the WiFi fingerprint header; tally#1/#2: + the roam / heat header
+    assert all(b["files"] == ["WsTally.ino", "tally_matrix.h", "tally_roam.h", "tally_wifi_fp.h"] for b in builds)
     assert (out / "tally-firmware.bin").read_bytes() == b"\xe9app-d1_mini"
     assert (out / "tally-firmware-esp32s3.bin").read_bytes() == b"\xe9merged-esp32s3"
     assert (out / "tally-firmware-esp32s3-ota.bin").read_bytes() == b"\xe9app-esp32s3"

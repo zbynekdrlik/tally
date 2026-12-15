@@ -173,10 +173,10 @@ def test_set_wifi_never_turns_a_radio_the_cambox_switched_off_back_on():
     assert "if (wifi_ssid[0]) WiFi.begin(wifi_ssid, wifi_pass);" in station
 
 
-def test_the_firmware_version_is_11_and_the_build_ships_the_header():
+def test_the_firmware_version_is_at_least_11_and_the_build_ships_the_header():
     s = _code()
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == "11"
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "11"
+    assert int(re.search(r"#define FW_VERSION (\d+)", s).group(1)) >= 11   # v12: tally#1 / tally#2
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == re.search(r"#define FW_VERSION (\d+)", s).group(1)
     cp = [line for line in BUILD.read_text().splitlines() if line.startswith("cp ") and "tally_matrix.h" in line]
     assert len(cp) == 1 and '"$here/WsTally/tally_wifi_fp.h"' in cp[0] and "secrets.h" not in cp[0], cp
 

@@ -425,6 +425,8 @@ def test_api_status_carries_one_tally_link_per_lamp_1579():
             assert st["links"] == [{"id": "ESP-61B812-3", "to": "cam3", "kind": "tally", "direction": "down",
                                     "health": "ok", "problems": [], "detail": "program · Cam 3", "ip": "127.0.0.1",
                                     # issue 1587: a bare JOIN has no letter / board / fw / src
-                                    "letter": None, "board": None, "fw": None, "driven_by": None}]
+                                    "letter": None, "board": None, "fw": None, "driven_by": None,
+                                    # tally#1 / tally#2: no LINK report from this light yet
+                                    "rssi_dbm": None, "temp_c": None}]
         await t.stop(); srv.close(); obs.close()
     run(go())

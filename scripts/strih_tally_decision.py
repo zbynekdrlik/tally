@@ -152,7 +152,9 @@ def _lamp_link(lamp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
             "detail": detail, "ip": lamp["ip"],
             # issue 1587: the owner's table -- the light's letter, board, firmware, and who sets its number
             "letter": lamp.get("letter"), "board": lamp.get("board"), "fw": lamp.get("fw"),
-            "driven_by": None if src is None else ("cambox" if src == "usb" else "wifi")}
+            "driven_by": None if src is None else ("cambox" if src == "usb" else "wifi"),
+            # tally#1 + tally#2 (firmware v12): the light's own last LINK report, None until one came
+            "rssi_dbm": lamp.get("rssi_dbm"), "temp_c": lamp.get("temp_c")}
 
 
 SET_NUMBER_HOW = ("send the text `SET-ID-OF <A-Z> <1-99>` over this service's WebSocket (port 9240); the light "
@@ -298,3 +300,24 @@ def ota_verdict(light, target, pgm, pvw, last_try, now):
     if last_try is not None and now - last_try < OTA_EVERY_S:
         return "wait", "tried %.0f min ago: next try after an hour" % ((now - last_try) / 60)
     return "go", "update v%d -> v%d" % (fw, target)
+
+
+# --- tally#1 + tally#2 (firmware v12): the light's link report ------------------------------------------
+
+_LINK_FIELD = re.compile(r"^(rssi|temp)=(-?[0-9]{1,3})$")
+
+
+def parse_link(text):
+    """`LINK rssi=<dBm> [temp=<C>]` (a v12 light, every 10 s) -> {"rssi_dbm": int, "temp_c": int}; a field
+    that does not parse (or is out of range) is left out; unknown fields are ignored."""
+    out = {}
+    for w in text.split()[1:]:
+        m = _LINK_FIELD.match(w)
+        if not m:
+            continue
+        k, v = m.group(1), int(m.group(2))
+        if k == "rssi" and -120 <= v <= 0:
+            out["rssi_dbm"] = v
+        elif k == "temp" and -40 <= v <= 150:
+            out["temp_c"] = v
+    return out

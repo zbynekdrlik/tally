@@ -393,6 +393,10 @@ The rules the code keeps:
 - **One change at a time:** a second PUT while one applies = 409, nothing queues. cambox-tally's loop can be
   inside a firmware flash (up to 3 min): the PUT waits `SWITCH_TIMEOUT_S` (15 s), then 400 "try again" and
   the request is taken back. Every applied change is logged `state on -> off by <ip> (<User-Agent>)`.
+- **On/off must always match what runs** (review 15.12.2026): strih-tally's `start_server`, `set_on`
+  and `close` run under ONE `asyncio.Lock`; an on whose relay start fails stops what it started and
+  stays off; no switch is taken once `close()` began; the contract API starts AFTER the relay; a
+  cancelled OTA push kills its espota child (off = nothing sent to the rig).
 - **No write token** (the rig LAN already takes the relay's unauthenticated `SET-ID-OF`); if one comes it
   lives in a root-only credential, never a log (§5).
 - **A test that runs a service's `main()` passes `--api-port 0 --machine-file ''`**: the default 9247 is
@@ -402,3 +406,24 @@ The rules the code keeps:
   `/usr/local/sbin/cambox-tally`, adds that dir to `sys.path`).
 - Tests: `tests/python/test_rig_contract_5.py` (machine, state file, the HTTP codes, 409, strih off/on with
   a real relay, the cambox loop releasing a pty light).
+
+## v12: LINK, roaming, the heat guard (tally#1, tally#2, 15.12.2026)
+
+- **`LINK` is a light-to-strih report, never relayed**: strih-tally handles it BEFORE the relay filter
+  (`decision.parse_link`, out-of-range fields dropped) and stores it on the light; `rssi_dbm` / `temp_c`
+  are in every lamp link (None until a v12 light reports). Add a new light-only report the same way.
+- **Roam decision is pure** (`tally_roam.h`, host-tested as C and C++): weak = below -70 dBm, move only
+  to the same SSID, another BSSID, >= 8 dB stronger (no hopping); the scan is async and freed on every
+  path; never while a cambox holds the radio off.
+- **A roam pins the station** (`begin()` with a BSSID; auto-reconnect then tries only that AP):
+  `roamUnpin` joins without a BSSID after 15 s with no link. A roam disconnects first, null-checks
+  `WiFi.BSSID()`, reads the WHOLE scan (keeps only its own SSID), never scans or moves while the light
+  shows pgm / pvw (`onAir()`), backs off 10 min after a scan with nothing better, and drops a scan with no
+  result in 15 s (an ESP8266 radio switched off mid-scan never reports done). Review 15.12.2026.
+- **Heat guard** steps the S3's `heat_cap` (starts at `BRIGHTNESS_CAP`, only ever lower; 3 C hysteresis via
+  `tally_heat_step_next`; NAN or the -273 sentinel never moves it) and redraws on a
+  step change; the ESP8266 has no sensor, its cap never moves.
+- **Still a bench item:** a real heat soak and a real roam between two APs of the rig WiFi; the code is
+  proven by host tests + the CI build of both images only.
+- Tests: `tests/python/test_tally_roam_heat_12.py`.
+

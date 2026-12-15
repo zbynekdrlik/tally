@@ -441,6 +441,12 @@ class Tally:
                     continue
                 text = raw.strip()
                 command = text.split(" ", 1)[0]
+                if command == "LINK":
+                    # tally#1 + tally#2 (v12): the light's own RSSI / chip temperature for /api/status; for
+                    # this service only, never relayed to the other lights
+                    if conn in self.lights:
+                        self.lights[conn].update(decision.parse_link(text))
+                    continue
                 if command not in RELAY_COMMANDS:
                     if text and conn not in self._ignored:
                         self._ignored.add(conn)
@@ -467,7 +473,9 @@ class Tally:
                     if decision.is_bridge(name):
                         self.lights.pop(conn, None)
                     else:
-                        self.lights[conn] = {"name": name, "ip": peer,
+                        # a JOIN again (after SET-ID) keeps the light's last LINK report (tally#1/#2)
+                        kept = {k: v for k, v in self.lights.get(conn, {}).items() if k in ("rssi_dbm", "temp_c")}
+                        self.lights[conn] = {"name": name, "ip": peer, **kept,
                                              "id": fields.get("id") or decision.lamp_id(name),
                                              "src": fields.get("src"), "fw": fields.get("fw")}
                         if "board" in fields:  # v4 (issue 1587); a v3 light is an ESP8266
@@ -527,7 +535,8 @@ class Tally:
         for c, n in self.joined.items():
             light = self.lights.get(c, {})
             lamps.append({"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, []),
-                          **{k: light[k] for k in ("letter", "src", "board", "fw") if k in light}})
+                          **{k: light[k] for k in ("letter", "src", "board", "fw", "rssi_dbm", "temp_c")
+                             if k in light}})
         return decision.status_json("strih-tally", _version(), self.run_id, self.obs_connected, pgm, pvw,
                                     self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted,
                                     drivers=self.drivers)
