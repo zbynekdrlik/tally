@@ -15,10 +15,10 @@
 #if defined(ESP8266)
 #include <ESP8266WiFi.h>
 #include <Hash.h>
-#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#elif defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32C3)
 #include <WiFi.h>
 #else
-#error "WsTally builds for the ESP8266 (Wemos D1 mini) or the ESP32-S3 (8x8 matrix) only (issue 1587)"
+#error "WsTally builds for the ESP8266 (Wemos D1 mini), the ESP32-S3 (8x8 matrix) or the ESP32-C3 (7-LED ring) only"
 #endif
 #include <ArduinoOTA.h>
 //#include <ArduinoJson.h>
@@ -41,6 +41,19 @@
 #define NUMPIXELS 7 // Popular NeoPixel ring size
 #define LED_TYPE (NEO_GRB + NEO_KHZ800)
 #define HAS_DIP 1
+#define LED_MATRIX 0
+#define BRIGHTNESS_CAP 255
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+// tally#2 (v13, 16.12.2026): the ESP32-C3 ring lights at PP (native USB, id 303a like the S3). They came
+// with a foreign firmware ("tally-c3") that speaks the relay's protocol on WiFi only and switches the USB
+// pads off at boot, so a cambox could never drive them. The wiring is read from that firmware's led_init:
+// 7 WS2812 (GRB, pixel 0 = the centre) on GPIO6, GPIO7 driven low, a button to ground on GPIO9 (BOOT).
+#define BOARD_NAME "esp32c3"
+#define LED_PIN 6
+#define LED_LOW_PIN 7
+#define NUMPIXELS 7
+#define LED_TYPE (NEO_GRB + NEO_KHZ800)
+#define HAS_DIP 0
 #define LED_MATRIX 0
 #define BRIGHTNESS_CAP 255
 #else
@@ -70,7 +83,8 @@
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
 // v11 (issue 1595): VERSION carries wififp=, the fingerprint of the stored WiFi.
 // v12 (tally#1, tally#2): LINK rssi= temp= to the relay every 10 s, roaming to a stronger AP, the heat guard.
-#define FW_VERSION 12
+// v13 (tally#2): the ESP32-C3 ring light, a third board.
+#define FW_VERSION 13
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -300,7 +314,9 @@ void drawIdentity(unsigned long now, uint32_t color) {
   ident_phase = phase;
   ident_color = color;
 }
+#endif
 
+#if !defined(ESP8266)
 // "ESP-XXXXXX" from the MAC, the name an ESP8266 gives itself, so the JOIN names look alike
 String espHostBase() {
   uint64_t mac = ESP.getEfuseMac(); // byte 0 = the first MAC octet
@@ -762,6 +778,10 @@ void setup() {
   // software restart resets the peripherals, so the LEDs start clean (it reports ESP_RST_SW, no loop).
   esp_reset_reason_t boot_reset = esp_reset_reason();
   if (boot_reset == ESP_RST_USB || boot_reset == ESP_RST_JTAG) esp_restart();
+#endif
+#if defined(LED_LOW_PIN)
+  pinMode(LED_LOW_PIN, OUTPUT);
+  digitalWrite(LED_LOW_PIN, LOW);
 #endif
   pixels.begin(); // INITIALIZE NeoPixel pixel object (REQUIRED)
 
