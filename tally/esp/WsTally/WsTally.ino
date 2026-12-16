@@ -32,6 +32,8 @@
 #include "tally_wifi_fp.h"
 // tally#1 + tally#2 (v12): roam to a stronger AP of the same WiFi; the S3's brightness steps down when hot
 #include "tally_roam.h"
+// tally#2 (v14): the button of the ESP32-C3 ring light (it has no DIP switches)
+#include "tally_button.h"
 
 #if defined(ESP8266)
 // The old lights: Wemos D1 mini + CH340 USB serial (USB id 1a86), a 7-pixel NeoPixel ring on GPIO0
@@ -51,6 +53,7 @@
 #define BOARD_NAME "esp32c3"
 #define LED_PIN 6
 #define LED_LOW_PIN 7
+#define BUTTON_PIN 9 // to ground; held at power-on it is the chip's own download mode
 #define NUMPIXELS 7
 #define LED_TYPE (NEO_GRB + NEO_KHZ800)
 #define HAS_DIP 0
@@ -83,8 +86,8 @@
 // every change to this file (tally/esp/FIRMWARE_VERSION holds the same number for the cambox side).
 // v11 (issue 1595): VERSION carries wififp=, the fingerprint of the stored WiFi.
 // v12 (tally#1, tally#2): LINK rssi= temp= to the relay every 10 s, roaming to a stronger AP, the heat guard.
-// v13 (tally#2): the ESP32-C3 ring light, a third board.
-#define FW_VERSION 13
+// v13 (tally#2): the ESP32-C3 ring light, a third board. v14: its button (number, brightness).
+#define FW_VERSION 14
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -779,6 +782,9 @@ void setup() {
   esp_reset_reason_t boot_reset = esp_reset_reason();
   if (boot_reset == ESP_RST_USB || boot_reset == ESP_RST_JTAG) esp_restart();
 #endif
+#if defined(BUTTON_PIN)
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+#endif
 #if defined(LED_LOW_PIN)
   pinMode(LED_LOW_PIN, OUTPUT);
   digitalWrite(LED_LOW_PIN, LOW);
@@ -1030,6 +1036,36 @@ void sendLink(float temp_c) {
   webSocket.sendTXT(text);
 }
 
+#if defined(BUTTON_PIN)
+// tally#2 (v14): a light without a cambox gets its number from its button (tally_button.h). A cambox that
+// drives the light keeps its own number, like SET-ID-OF.
+tally_button button = {};
+void readButton(bool usb_active, unsigned long now) {
+  switch (tally_button_step(&button, digitalRead(BUTTON_PIN) == LOW, (uint32_t)now)) {
+    case TALLY_BTN_SHOW:
+      USE_SERIAL.printf("[button] hold: number %d\n", tally_id);
+      startBlink();
+      break;
+    case TALLY_BTN_NEXT_ID:
+      if (usb_active) {
+        USE_SERIAL.printf("[button] number refused: a cambox drives this light over USB\n");
+      } else {
+        applyId(tally_button_next_id(tally_id), false);
+      }
+      break;
+    case TALLY_BTN_BRIGHTNESS: {
+      char cmd[24];
+      snprintf(cmd, sizeof cmd, "SET-LUMINANCE %d", tally_button_next_luminance(luminance));
+      USE_SERIAL.printf("[button] %s\n", cmd);
+      parseMessage((uint8_t *)cmd);
+      break;
+    }
+    default:
+      break;
+  }
+}
+#endif
+
 void loop() {
 #if !defined(ESP8266)
   delay(2); // issue 1587 v7: yield every pass (the idle task lets the S3 core rest instead of spinning)
@@ -1045,6 +1081,9 @@ void loop() {
     if (usb_active) usb_active_since = currentMillis;
   }
   radioFollowUsb(usb_active, currentMillis);
+#if defined(BUTTON_PIN)
+  readButton(usb_active, currentMillis);
+#endif
 
   // issue 1578: one link line every 10 s (WiFi state, RSSI, WebSocket state)
   if ((unsigned long)(currentMillis - lastLinkLog) >= 10000) {

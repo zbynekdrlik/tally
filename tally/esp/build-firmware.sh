@@ -50,7 +50,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/WsTally" "$out"
 # never secrets.h: the shipped binaries carry no WiFi
 # issue 1595: + tally_wifi_fp.h, the fingerprint of the stored WiFi in VERSION
-cp "$here/WsTally/WsTally.ino" "$here/WsTally/tally_matrix.h" "$here/WsTally/tally_wifi_fp.h" "$here/WsTally/tally_roam.h" "$work/WsTally/"
+cp "$here/WsTally/WsTally.ino" "$here/WsTally/tally_matrix.h" "$here/WsTally/tally_wifi_fp.h" "$here/WsTally/tally_roam.h" "$here/WsTally/tally_button.h" "$work/WsTally/"
 "$cli" compile --fqbn "$FQBN" --output-dir "$work/build" "$work/WsTally"
 "$cli" compile --fqbn "$FQBN_S3" --output-dir "$work/build-s3" "$work/WsTally"
 cp "$work/build/WsTally.ino.bin" "$out/tally-firmware.bin"
