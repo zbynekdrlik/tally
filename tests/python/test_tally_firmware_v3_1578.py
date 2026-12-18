@@ -36,7 +36,8 @@ def test_fw_version_matches_the_version_file():
     # v12 (tally#1, tally#2): LINK to the relay, roaming to a stronger AP, the S3 heat guard
     # v13 (tally#2): the ESP32-C3 ring light; v14: its button sets the number and the brightness
     # v15 (tally#2): the C3's onboard LED dark, the heartbeat, the button's dots + fill + yellow preview
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "15"
+    # v16 (tally#9): several stored WiFi networks, a failed join falls back to another one
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "16"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
@@ -49,7 +50,9 @@ def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():
     assert "#define EE_ID_MAGIC 166" in s and "#define EE_ID 167" in s
     # v5 (issue 1587): the light's letter after the id, again no older byte moves
     assert "#define EE_LETTER_MAGIC 168" in s and "#define EE_LETTER 169" in s
-    assert "#define EEPROM_SIZE 170" in s  # 169 + 1
+    # tally#9 (v16): WiFi slots 1 and 2 after the letter, 99 bytes each: 170 + 2 * 99
+    assert "#define EEPROM_SIZE TALLY_NET_EE_END" in s
+    assert "static_assert(TALLY_NET_EE_MORE == EE_LETTER + 1" in s
 
 
 def test_set_id_is_usb_only_and_ram_only():
@@ -75,7 +78,7 @@ def test_version_line_and_join_carry_id_source_and_version():
     s = _code()
     # issue 1587: both also name the board, last, so the v3 fields keep their place
     # v5: then the light's letter; v11 (issue 1595): wififp= right after wifi=
-    assert '"VERSION %d wifi=%s wififp=%s id=%d src=%s ota=%s board=%s letter=%c\\n"' in s
+    assert '"VERSION %d wifi=%s wififp=%s nets=%d id=%d src=%s ota=%s board=%s letter=%c\\n"' in s
     join = _fn(s, "String joinText(")
     assert '"JOIN " + hostname + " id=" + String(tally_id) + " src=" + idSource() + " fw=" + String(FW_VERSION)' in join
     assert '" board=" + BOARD_NAME' in join
@@ -134,5 +137,7 @@ def test_set_wifi_skips_an_unchanged_value_and_reports_its_version():
     body = src[src.index("void setWifi(const char *arg) {"):]
     body = body[:body.index("\n}\n")]
     unchanged = body.index("WIFI-SET ok (unchanged)")
-    assert unchanged < body.index("EEPROM.commit()") < body.index("WiFi.begin(")
+    assert unchanged < body.index("saveWifi();") < body.index("WiFi.begin(")   # tally#9: one commit, all slots
+    save = src[src.index("void saveWifi() {"):]
+    assert "EEPROM.commit();" in save[:save.index("\n}\n")]
     assert body.count("reportVersion();") == 2

@@ -334,8 +334,8 @@ The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `S
   the password.
 - **The credential is read at service start:** a changed `tally-wifi.conf` moves the lights only after
   `cambox-tally` restarts (the deploy restarts it).
-- **A light stores ONE WiFi, so the order is the opposite of the shading boards:** change the cambox
-  `tally-wifi.conf` AT or AFTER the AP switch, never before. Before the switch every light on a cambox USB
+- **Before v16 a light stored ONE WiFi, so the order was the opposite of the shading boards** (v16 keeps
+  3, see "v16" below): change the cambox `tally-wifi.conf` AT or AFTER the AP switch, never before. Before the switch every light on a cambox USB
   would take the new password and lose its WiFi fallback (relay or service down, cable pulled). A
   WiFi-only light plugged in then goes dark until the switch.
 - **`setWifi()` only stores while a cambox has the radio off** (issue 1587); `wifiStation()` joins the
@@ -453,3 +453,37 @@ The rules the code keeps:
   other LED), a new brightness in yellow for 1.5 s, steps 255/128/48/16. `SET-LUMINANCE` floor = 16 on
   the rings, 50 on the matrix; the idle gray never below 48; the value is stored 3 s after the last change.
   Pure parts in `tally_button.h` (`tests/python/test_tally_v15_2.py`). Multi-WiFi (his item 4) = own ticket.
+
+## v16: several stored WiFi networks (tally#9, 18.12.2026)
+
+- **Up to 3 networks, most recent first** (`tally/esp/WsTally/tally_nets.h`, pure C, host-tested as C
+  and C++ in `tests/python/test_tally_nets_9.py`). `SET-WIFI` keeps its wire format: put at the FRONT,
+  dedupe by SSID + password (NOT SSID alone: the rig keeps its SSID and changes the password, and both
+  must survive), drop the oldest past 3. The friend's firmware dedupes by SSID; that would replace the old
+  password, the exact case this exists for.
+- **Slot 0 = the v2 EEPROM bytes** (magic [1], SSID [2..34], password [35..99]); slots 1-2 at 170 / 269,
+  the same 99-byte shape, `EEPROM_SIZE` 368 (`static_assert`s pin it in the sketch). The ESP32 EEPROM
+  (an NVS blob) expands with the old bytes kept and the new ones 0xFF (arduino-esp32 3.3.13
+  `EEPROMClass::begin`), so a v15 light keeps its WiFi on the OTA update and slots 1-2 start empty.
+- **`wififp=` = the FRONT network**, whichever one the light joined; VERSION adds `nets=<n>` after it.
+  `cambox_tally.py` is unchanged (it re-sends SET-WIFI only when the front is not its credential): no
+  camera-box contract change.
+- **Join:** the timer is pure (`tally_join_step` in `tally_nets.h`, host-tested step by step incl. the
+  millis rollover); `joinCheck` only carries out its actions (cancel scan / linked / failed / start scan /
+  pick). 20 s (`TALLY_JOIN_TRY_MS`) without a link with 2+ stored = a failed try: disconnect, async scan
+  (dropped after 15 s), `tally_nets_pick` = the seen networks, fewest failed tries, then the most recent;
+  none seen / no scan result = all of them. A link clears the count and logs `[wifi] linked on <ssid>
+  (network k of n stored)` once. One network stored = the v15 behaviour. Never with the radio off
+  (cambox, `idle`); no NEW scan while USB is active (the radio goes off 10 s later) or a roam scan runs
+  (`hold`), and a roam never starts during a join scan. `roamUnpin`, `wifiStation` and `SET-WIFI` restart
+  the 20 s (`tally_join_begun`, which leaves `linked` to the steps: an ESP32 still reporting the old
+  association right after `SET-WIFI` logs no false link-up); `SET-WIFI` with the radio on drops a join scan
+  in flight first (`tally_join_cancel`).
+  `wifi_ssid`/`wifi_pass` = the network in use (`net_cur`), the roam keeps to it.
+- **ESP8266 scan caveat (core 3.1.2):** `scanDelete()` does not clear `_scanStarted`; a radio switched off
+  mid-scan may leave every later async scan "running" until reboot (join then always picks blind after
+  15 s, roam never moves). v16 never starts a join OR a roam scan while USB is active (the radio goes
+  off only after 10 s of USB lines, a scan takes a few seconds); before v16 the roam scan had that exposure.
+- **Sizes (v16 vs v15):** C3 app 1,251,783 of 1,310,720 B (95 %, +2.4 KB); S3 1,128,907 (86 %); ESP8266
+  image 446,144 B (+1.9 KB).
+- **Still a bench item:** a light joining the old network with the new one gone (needs the lights on v16).

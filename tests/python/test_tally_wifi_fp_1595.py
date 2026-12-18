@@ -152,13 +152,14 @@ def test_version_reports_the_fingerprint_of_the_wifi_in_use_never_the_password()
     s = _code()
     assert '#include "tally_wifi_fp.h"' in s
     rv = _fn(s, "void reportVersion(")
-    assert '"VERSION %d wifi=%s wififp=%s id=%d src=%s ota=%s board=%s letter=%c\\n"' in rv
-    assert "tally_wifi_fp(wifi_ssid, wifi_pass, fp)" in rv
-    assert rv.index("if (wifi_ssid[0])") < rv.index("tally_wifi_fp(")   # none stored: '-'
+    assert '"VERSION %d wifi=%s wififp=%s nets=%d id=%d src=%s ota=%s board=%s letter=%c\\n"' in rv
+    # tally#9 (v16): the FRONT network (what a cambox sent last), whichever stored one the light joined
+    assert "tally_wifi_fp(nets[0].ssid, nets[0].pass, fp)" in rv
+    assert rv.index("if (nets_n > 0)") < rv.index("tally_wifi_fp(")   # none stored: '-'
     assert 'char fp[9] = "-";' in rv
     # the printf arguments never carry the password itself
     args = rv[rv.index("USE_SERIAL.printf("):]
-    assert "wifi_pass" not in args
+    assert "wifi_pass" not in args and ".pass" not in args
 
 
 def test_set_wifi_never_turns_a_radio_the_cambox_switched_off_back_on():
@@ -168,7 +169,7 @@ def test_set_wifi_never_turns_a_radio_the_cambox_switched_off_back_on():
     begin = sw.index("WiFi.begin(wifi_ssid, wifi_pass);")
     guard = sw.index("if (!wifi_off) {")
     assert guard < sw.index("WiFi.disconnect();") < begin
-    assert sw.index("EEPROM.commit()") < guard   # stored first, whatever the radio does
+    assert sw.index("saveWifi();") < guard   # stored first, whatever the radio does
     station = _fn(_code(), "void wifiStation(")
     assert "if (wifi_ssid[0]) WiFi.begin(wifi_ssid, wifi_pass);" in station
 

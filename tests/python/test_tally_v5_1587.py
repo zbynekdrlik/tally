@@ -98,13 +98,13 @@ def test_the_version_is_12_on_both_sides():
     # v6 (owner 11.12.2026): the identity blink only for 10 s; v7: the S3 runs cooler
     # v10: a visible idle dot on the matrix; v11 (issue 1595): the stored WiFi's fingerprint in VERSION
     # v12 (tally#1, tally#2): LINK, roaming, the heat guard
-    assert "#define FW_VERSION 15" in _code()
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "15"
+    assert "#define FW_VERSION 16" in _code()
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "16"
 
 
 def test_the_letter_is_stored_after_the_v4_bytes_and_set_over_usb_only():
     s = _code()
-    assert "#define EEPROM_SIZE 170" in s
+    assert "#define EEPROM_SIZE TALLY_NET_EE_END" in s   # tally#9: 170 + 2 WiFi slots
     assert "#define EE_LETTER_MAGIC 168" in s and "#define EE_LETTER 169" in s
     setup = _fn(s, "void setup(")
     assert "loadLetter();" in setup
