@@ -153,13 +153,10 @@ tally_net nets[TALLY_NETS_MAX];
 int nets_n = 0;
 int net_cur = 0;
 uint8_t net_fails[TALLY_NETS_MAX]; // failed tries since power-on or the last SET-WIFI; a link clears it
-// a begin() with no link for JOIN_TRY_MS = a failed try: with 2+ networks stored the light scans (async)
-// and joins the best one (joinCheck); one network stored = auto-reconnect retries it, as before v16
-#define JOIN_TRY_MS 20000
-#define JOIN_SCAN_TIMEOUT_MS 15000
-unsigned long join_at = 0;
-bool join_scanning = false;
-unsigned long join_scan_at = 0;
+// a begin() with no link for TALLY_JOIN_TRY_MS = a failed try: with 2+ networks stored the light scans
+// (async) and joins the best one (joinCheck, the timer in tally_join_step); one network stored =
+// auto-reconnect retries it, as before v16
+tally_join join = {};
 
 // issue 1578: ONE firmware for both venues. tally.lan is the venue's strih on both routers
 // (SNV -> strih-snv, PP -> strih-pp), unicast DNS, no mDNS needed.
@@ -600,7 +597,7 @@ void wifiStation() {
 #endif
   WiFi.setAutoReconnect(true);
   if (wifi_ssid[0]) WiFi.begin(wifi_ssid, wifi_pass); // none stored: USB only until SET-WIFI
-  join_at = millis(); // tally#9: the network in use gets its JOIN_TRY_MS before another one is tried
+  tally_join_begun(&join, millis()); // tally#9: its TALLY_JOIN_TRY_MS before another network is tried
 }
 
 // issue 1587: the radio off while a cambox drives the light, back on when USB goes silent.
@@ -703,9 +700,14 @@ void setWifi(const char *arg) {
   // issue 1595: a radio its cambox switched off (issue 1587) stays off: only stored here, wifiStation()
   // joins it when USB goes silent. A begin() would turn the radio on for the rest of the USB session.
   if (!wifi_off) {
+    // tally#9: a join scan in flight would move the light off the network it was just given
+    if (join.scanning) {
+      WiFi.scanDelete();
+      join.scanning = 0;
+    }
     WiFi.disconnect();
     WiFi.begin(wifi_ssid, wifi_pass);
-    join_at = millis();
+    tally_join_begun(&join, millis());
   }
 }
 
@@ -1029,7 +1031,7 @@ bool onAir() {
 
 void roamCheck(unsigned long now) {
   if (!roam_scanning) {
-    if (wifi_off || join_scanning || WiFi.status() != WL_CONNECTED || !wifi_ssid[0] || onAir()) return;
+    if (wifi_off || join.scanning || WiFi.status() != WL_CONNECTED || !wifi_ssid[0] || onAir()) return;
     int rssi = (int)WiFi.RSSI();
     if (rssi == 0 || rssi >= TALLY_ROAM_WEAK_DBM) return;
     if (last_roam_scan != 0 && (unsigned long)(now - last_roam_scan) < roam_wait_ms) return;
@@ -1114,7 +1116,7 @@ void roamUnpin(unsigned long now) {
   roam_pinned = false;
   WiFi.disconnect();
   WiFi.begin(wifi_ssid, wifi_pass);
-  join_at = now; // tally#9: this begin() gets its own JOIN_TRY_MS before another stored network is tried
+  tally_join_begun(&join, now); // tally#9: its own TALLY_JOIN_TRY_MS before another network is tried
 }
 
 // tally#9 (v16): join stored network k (unpinned: any AP of it)
@@ -1123,64 +1125,49 @@ void joinNet(int k, unsigned long now) {
   roam_pinned = false;
   WiFi.disconnect();
   WiFi.begin(wifi_ssid, wifi_pass);
-  join_at = now;
+  tally_join_begun(&join, now);
   USE_SERIAL.printf("[wifi] t=%lus joining %s (network %d of %d stored, %d failed tries)\n", now / 1000, wifi_ssid,
                     net_cur + 1, nets_n, (int)net_fails[net_cur]);
 }
 
-// tally#9 (v16): JOIN_TRY_MS without a link on the network in use = a failed try. With 2+ networks stored:
-// an async scan (never while the radio is off or a roam scan runs), then tally_nets_pick: the visible
-// stored networks, fewest failed tries, then the most recent. Nothing seen / the scan failed: all of them.
-void joinCheck(unsigned long now) {
-  if (wifi_off || nets_n == 0) {
-    if (join_scanning) {
-      WiFi.scanDelete();
-      join_scanning = false;
-    }
-    join_at = now;
-    return;
-  }
-  if (WiFi.status() == WL_CONNECTED) {
-    if (join_scanning) {
-      WiFi.scanDelete();
-      join_scanning = false;
-    }
+// tally#9 (v16): carries out tally_join_step (the timer, host-tested): TALLY_JOIN_TRY_MS without a link =
+// a failed try; with 2+ networks stored an async scan, then tally_nets_pick = the stored networks the scan
+// saw, fewest failed tries, then the most recent (nothing seen / no scan result: all of them). Never while
+// the radio is off; no new scan while USB is active (the radio goes off soon) or a roam scan runs.
+void joinCheck(bool usb_active, unsigned long now) {
+  bool scanning = join.scanning;
+  int scan_n = scanning ? WiFi.scanComplete() : -2;
+  unsigned act = tally_join_step(&join, (uint32_t)now, wifi_off || nets_n == 0, WiFi.status() == WL_CONNECTED,
+                                 usb_active || roam_scanning, nets_n, scan_n);
+  if (act & TALLY_JOIN_CANCEL_SCAN) WiFi.scanDelete();
+  if (act & TALLY_JOIN_LINKED) {
     net_fails[net_cur] = 0;
-    join_at = now;
-    return;
+    USE_SERIAL.printf("[wifi] t=%lus linked on %s (network %d of %d stored) rssi=%d\n", now / 1000, wifi_ssid,
+                      net_cur + 1, nets_n, (int)WiFi.RSSI());
   }
-  if (join_scanning) {
-    int n = WiFi.scanComplete();
-    bool timed_out = (unsigned long)(now - join_scan_at) > JOIN_SCAN_TIMEOUT_MS;
-    if (n == -1 && !timed_out) return; // still scanning
-    join_scanning = false;
+  if (act & TALLY_JOIN_FAILED) {
+    if (net_fails[net_cur] < 255) net_fails[net_cur]++;
+    USE_SERIAL.printf("[wifi] t=%lus no link %u s on %s (network %d of %d): scanning for the stored networks\n",
+                      now / 1000, TALLY_JOIN_TRY_MS / 1000, wifi_ssid, net_cur + 1, nets_n);
+  }
+  if (act & TALLY_JOIN_START_SCAN) {
+    WiFi.disconnect(); // a station still trying to join refuses a scan on the ESP32
+    WiFi.scanNetworks(true);
+  }
+  if (act & TALLY_JOIN_PICK) {
     uint8_t seen[TALLY_NETS_MAX] = {0};
-    for (int j = 0; j < n; j++) tally_nets_mark_seen(nets, nets_n, WiFi.SSID(j).c_str(), seen);
+    for (int j = 0; j < scan_n; j++) tally_nets_mark_seen(nets, nets_n, WiFi.SSID(j).c_str(), seen);
     WiFi.scanDelete();
-    int pick = tally_nets_pick(nets_n, net_fails, n >= 0 ? seen : NULL);
-    if (pick < 0) {
-      USE_SERIAL.printf("[wifi] none of the %d stored networks in the scan (%d seen): trying them anyway\n", nets_n,
-                        n);
+    int pick = tally_nets_pick(nets_n, net_fails, scan_n >= 0 ? seen : NULL);
+    if (scan_n < 0) {
+      USE_SERIAL.printf("[wifi] scan %s: choosing without it\n", scan_n == -1 ? "timed out" : "failed");
+    } else if (pick < 0) {
+      USE_SERIAL.printf("[wifi] none of the %d stored networks among %d APs in the scan: trying them anyway\n",
+                        nets_n, scan_n);
       pick = tally_nets_pick(nets_n, net_fails, NULL);
-    } else if (n < 0) {
-      USE_SERIAL.printf("[wifi] scan %s (%d): choosing without it\n", timed_out ? "timed out" : "failed", n);
     }
     joinNet(pick, now);
-    return;
   }
-  if ((unsigned long)(now - join_at) < JOIN_TRY_MS) return;
-  if (nets_n < 2) {
-    join_at = now; // the only network: auto-reconnect keeps trying it
-    return;
-  }
-  if (roam_scanning) return; // a roam scan ends (or is dropped) within ROAM_SCAN_TIMEOUT_MS
-  if (net_fails[net_cur] < 255) net_fails[net_cur]++;
-  USE_SERIAL.printf("[wifi] t=%lus no link %d s on %s (network %d of %d): scanning for the stored networks\n",
-                    now / 1000, JOIN_TRY_MS / 1000, wifi_ssid, net_cur + 1, nets_n);
-  WiFi.disconnect(); // a station still trying to join refuses a scan on the ESP32
-  WiFi.scanNetworks(true);
-  join_scanning = true;
-  join_scan_at = now;
 }
 
 // tally#2 (v12): the S3's brightness cap follows the chip temperature; a step change is logged and redrawn
@@ -1293,7 +1280,7 @@ void loop() {
   }
   roamCheck(currentMillis);
   roamUnpin(currentMillis);
-  joinCheck(currentMillis);
+  joinCheck(usb_active, currentMillis);
 
 	if(WiFi.status() == WL_CONNECTED) {
     webSocket.loop();

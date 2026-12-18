@@ -183,8 +183,9 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
 - Join: the light starts on the front network. No link for 20 s with 2+ networks stored = a failed try:
   it scans in the background and joins the stored network the scan saw with the fewest failed tries,
   then the most recent (`[wifi] ... joining <ssid> (network k of n stored, ...)`). A link clears that
-  network's count; nothing seen or a failed scan = choose among all of them. One network stored = as
-  before (auto-reconnect retries it). Never while a cambox holds the radio off, and never at the same
-  time as a roam scan.
+  network's count and logs `[wifi] linked on <ssid> (network k of n stored)`; nothing seen or a failed
+  scan = choose among all of them. One network stored = as before (auto-reconnect retries it). Never
+  while a cambox holds the radio off, no new scan while USB is active, never at the same time as a roam
+  scan. The timer is pure C (`tally_join_step`), host-tested.
 - The credential order of v11 relaxes: a light plugged into a cambox with the NEW credential before the AP
   switch keeps the old network as its second one and falls back to it.

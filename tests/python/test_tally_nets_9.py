@@ -180,36 +180,180 @@ def test_set_wifi_goes_through_the_front_insert_and_resets_the_tries():
     assert sw.index("useNet(0);") < sw.index("if (!wifi_off) {")   # radio off: only stored (v11 rule)
 
 
-def test_join_check_falls_back_only_with_two_networks_and_never_with_the_radio_off():
+JOIN_SRC = r"""
+#include <stdio.h>
+#include "tally_nets.h"
+
+static tally_join j;
+static void st(const char *label, uint32_t now, int idle, int conn, int hold, int n, int scan) {
+  unsigned a = tally_join_step(&j, now, idle, conn, hold, n, scan);
+  printf("%s %u scanning=%d\n", label, a, j.scanning);
+}
+
+int main(void) {
+  /* one network: no fallback, ever (auto-reconnect retries it) */
+  tally_join_begun(&j, 0);
+  st("one-19999", 19999, 0, 0, 0, 1, -2);
+  st("one-20000", 20000, 0, 0, 0, 1, -2);
+  st("one-60000", 60000, 0, 0, 0, 1, -2);
+
+  /* two networks: 20 s without a link = a failed try + a scan; a scan result = a pick */
+  j = (tally_join){0}; tally_join_begun(&j, 1000);
+  st("two-20999", 20999, 0, 0, 0, 2, -2);
+  st("two-21000", 21000, 0, 0, 0, 2, -2);
+  st("two-running", 25000, 0, 0, 0, 2, -1);
+  st("two-result", 26000, 0, 0, 0, 2, 3);
+  tally_join_begun(&j, 26000); /* the sketch's joinNet() after the pick */
+  st("two-after", 45999, 0, 0, 0, 2, -2);
+  st("two-next-try", 46000, 0, 0, 0, 2, -2);
+
+  /* a scan with no result in 15 s is dropped: pick without it */
+  j = (tally_join){0}; tally_join_begun(&j, 0);
+  st("to-start", 20000, 0, 0, 0, 3, -2);
+  st("to-35000", 35000, 0, 0, 0, 3, -1);
+  st("to-35001", 35001, 0, 0, 0, 3, -1);
+
+  /* a failed scan: pick at once */
+  j = (tally_join){0}; tally_join_begun(&j, 0);
+  st("fail-start", 20000, 0, 0, 0, 2, -2);
+  st("fail-scan", 20001, 0, 0, 0, 2, -2);
+
+  /* the link: LINKED once; when it falls the try counts from the last moment it was up */
+  j = (tally_join){0}; tally_join_begun(&j, 0);
+  st("link-up", 5000, 0, 1, 0, 2, -2);
+  st("link-still", 9000, 0, 1, 0, 2, -2);
+  st("link-fell", 9001, 0, 0, 0, 2, -2);
+  st("link-28999", 28999, 0, 0, 0, 2, -2);
+  st("link-29000", 29000, 0, 0, 0, 2, -2);
+  st("link-during-scan", 30000, 0, 1, 0, 2, -1);
+
+  /* hold (USB active or a roam scan): no new scan until it clears */
+  j = (tally_join){0}; tally_join_begun(&j, 0);
+  st("hold-20000", 20000, 0, 0, 1, 2, -2);
+  st("hold-50000", 50000, 0, 0, 1, 2, -2);
+  st("hold-cleared", 50001, 0, 0, 0, 2, -2);
+
+  /* idle (radio off for a cambox, or nothing stored): a scan in flight is cancelled, the timer restarts */
+  st("idle-cancel", 51000, 1, 0, 0, 2, -1);
+  st("idle-again", 52000, 1, 0, 0, 2, -2);
+  st("idle-over-19999", 71999, 0, 0, 0, 2, -2);
+  st("idle-over-20000", 72000, 0, 0, 0, 2, -2);
+
+  /* millis() rollover */
+  j = (tally_join){0}; tally_join_begun(&j, 0xFFFFF000u);
+  st("wrap-early", 0x00003000u, 0, 0, 0, 2, -2);
+  st("wrap-due", 0xFFFFF000u + 20000u, 0, 0, 0, 2, -2);
+  printf("acts %u %u %u %u %u\n", TALLY_JOIN_CANCEL_SCAN, TALLY_JOIN_LINKED, TALLY_JOIN_FAILED,
+         TALLY_JOIN_START_SCAN, TALLY_JOIN_PICK);
+  return 0;
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def join_out(tmp_path_factory):
+    d = tmp_path_factory.mktemp("join")
+    res = []
+    for cc, name in (("gcc", "j.c"), ("g++", "j.cpp")):
+        src = JOIN_SRC if cc == "gcc" else JOIN_SRC.replace("(tally_join){0}", "tally_join{}")
+        (d / name).write_text(src)
+        subprocess.run([cc, "-Wall", "-Wextra", "-Werror", "-I", str(HDR), "-o", str(d / cc), str(d / name)],
+                       check=True)
+        res.append(subprocess.run([str(d / cc)], check=True, capture_output=True, text=True).stdout)
+    assert res[0] == res[1]
+    return dict(line.split(" ", 1) for line in res[0].splitlines())
+
+
+CANCEL, LINKED, FAILED, START, PICK = 1, 2, 4, 8, 16
+
+
+def test_the_join_actions_are_distinct_bits(join_out):
+    assert join_out["acts"] == f"{CANCEL} {LINKED} {FAILED} {START} {PICK}"
+
+
+def test_one_stored_network_never_falls_back(join_out):
+    assert join_out["one-19999"] == join_out["one-20000"] == join_out["one-60000"] == "0 scanning=0"
+
+
+def test_twenty_seconds_without_a_link_scan_then_pick(join_out):
+    assert join_out["two-20999"] == "0 scanning=0"
+    assert join_out["two-21000"] == f"{FAILED | START} scanning=1"
+    assert join_out["two-running"] == "0 scanning=1"
+    assert join_out["two-result"] == f"{PICK} scanning=0"
+    assert join_out["two-after"] == "0 scanning=0"     # the picked network gets its own 20 s
+    assert join_out["two-next-try"] == f"{FAILED | START} scanning=1"
+
+
+def test_a_scan_without_a_result_is_dropped_after_15_s(join_out):
+    assert join_out["to-start"] == f"{FAILED | START} scanning=1"
+    assert join_out["to-35000"] == "0 scanning=1"
+    assert join_out["to-35001"] == f"{PICK} scanning=0"
+    assert join_out["fail-scan"] == f"{PICK} scanning=0"   # a failed scan (-2): pick at once
+
+
+def test_the_link_is_reported_once_and_its_loss_starts_the_try(join_out):
+    assert join_out["link-up"] == f"{LINKED} scanning=0"
+    assert join_out["link-still"] == "0 scanning=0"
+    assert join_out["link-fell"] == "0 scanning=0"
+    assert join_out["link-28999"] == "0 scanning=0"
+    assert join_out["link-29000"] == f"{FAILED | START} scanning=1"
+    assert join_out["link-during-scan"] == f"{CANCEL | LINKED} scanning=0"
+
+
+def test_no_scan_while_held_by_usb_or_a_roam_scan(join_out):
+    assert join_out["hold-20000"] == join_out["hold-50000"] == "0 scanning=0"
+    assert join_out["hold-cleared"] == f"{FAILED | START} scanning=1"
+
+
+def test_the_radio_off_cancels_the_scan_and_restarts_the_timer(join_out):
+    assert join_out["idle-cancel"] == f"{CANCEL} scanning=0"
+    assert join_out["idle-again"] == "0 scanning=0"
+    assert join_out["idle-over-19999"] == "0 scanning=0"
+    assert join_out["idle-over-20000"] == f"{FAILED | START} scanning=1"
+
+
+def test_the_join_timer_survives_the_millis_rollover(join_out):
+    assert join_out["wrap-early"] == "0 scanning=0"
+    assert join_out["wrap-due"] == f"{FAILED | START} scanning=1"
+
+
+def test_join_check_carries_out_the_step_in_order():
     s = _code()
-    assert "#define JOIN_TRY_MS 20000" in s and "#define JOIN_SCAN_TIMEOUT_MS 15000" in s
     jc = _fn(s, "void joinCheck(")
-    assert jc.index("if (wifi_off || nets_n == 0)") < jc.index("WiFi.status() == WL_CONNECTED")
-    assert "net_fails[net_cur] = 0;" in jc                           # a link clears the network's tries
-    single = jc.index("if (nets_n < 2)")
-    assert jc.index("JOIN_TRY_MS) return;") < single < jc.index("WiFi.scanNetworks(true);")
-    assert jc.index("if (roam_scanning) return;") < jc.index("WiFi.scanNetworks(true);")
-    assert jc.index("net_fails[net_cur]++") < jc.index("WiFi.scanNetworks(true);")
-    assert jc.index("WiFi.disconnect();") < jc.index("WiFi.scanNetworks(true);")
-    scan = jc[jc.index("if (join_scanning) {\n    int n"):]
-    assert "tally_nets_mark_seen(nets, nets_n, WiFi.SSID(j).c_str(), seen);" in scan
-    assert "WiFi.scanDelete();" in scan                               # the scan is freed on every path
-    assert "tally_nets_pick(nets_n, net_fails, n >= 0 ? seen : NULL)" in scan
-    assert "tally_nets_pick(nets_n, net_fails, NULL)" in scan         # none seen: try them anyway
+    assert "int scan_n = scanning ? WiFi.scanComplete() : -2;" in jc
+    assert ("tally_join_step(&join, (uint32_t)now, wifi_off || nets_n == 0, WiFi.status() == WL_CONNECTED,\n"
+            "                                 usb_active || roam_scanning, nets_n, scan_n)") in jc
+    order = [jc.index(f"act & {a}") for a in ("TALLY_JOIN_CANCEL_SCAN", "TALLY_JOIN_LINKED", "TALLY_JOIN_FAILED",
+                                              "TALLY_JOIN_START_SCAN", "TALLY_JOIN_PICK")]
+    assert order == sorted(order)
+    linked = jc[jc.index("act & TALLY_JOIN_LINKED"):jc.index("act & TALLY_JOIN_FAILED")]
+    assert "net_fails[net_cur] = 0;" in linked and "linked on %s" in linked
+    assert "net_fails[net_cur]++" in jc[jc.index("act & TALLY_JOIN_FAILED"):jc.index("act & TALLY_JOIN_START_SCAN")]
+    start = jc[jc.index("act & TALLY_JOIN_START_SCAN"):jc.index("act & TALLY_JOIN_PICK")]
+    assert start.index("WiFi.disconnect();") < start.index("WiFi.scanNetworks(true);")
+    pick = jc[jc.index("act & TALLY_JOIN_PICK"):]
+    assert "tally_nets_mark_seen(nets, nets_n, WiFi.SSID(j).c_str(), seen);" in pick
+    assert pick.index("tally_nets_mark_seen") < pick.index("WiFi.scanDelete();") < pick.index("joinNet(pick, now);")
+    assert "tally_nets_pick(nets_n, net_fails, scan_n >= 0 ? seen : NULL)" in pick
+    assert "tally_nets_pick(nets_n, net_fails, NULL)" in pick          # none seen: try them anyway
     join = _fn(s, "void joinNet(")
-    assert "useNet(k);" in join and "roam_pinned = false;" in join and "join_at = now;" in join
+    assert "useNet(k);" in join and "roam_pinned = false;" in join and "tally_join_begun(&join, now);" in join
     assert join.index("WiFi.disconnect();") < join.index("WiFi.begin(wifi_ssid, wifi_pass);")
     loop = _fn(s, "void loop(")
-    assert loop.index("roamUnpin(currentMillis);") < loop.index("joinCheck(currentMillis);")
+    assert loop.index("roamUnpin(currentMillis);") < loop.index("joinCheck(usb_active, currentMillis);")
 
 
 def test_roam_and_join_never_scan_at_the_same_time_and_share_the_timer():
     s = _code()
     roam = _fn(s, "void roamCheck(")
-    assert "if (wifi_off || join_scanning || WiFi.status() != WL_CONNECTED" in roam
-    assert "join_at = now;" in _fn(s, "void roamUnpin(")
-    assert "join_at = millis();" in _fn(s, "void wifiStation(")
-    assert "join_at = millis();" in _fn(s, "void setWifi(")
+    assert "if (wifi_off || join.scanning || WiFi.status() != WL_CONNECTED" in roam
+    assert "tally_join_begun(&join, now);" in _fn(s, "void roamUnpin(")
+    assert "tally_join_begun(&join, millis());" in _fn(s, "void wifiStation(")
+    sw = _fn(s, "void setWifi(")
+    radio_on = sw[sw.index("if (!wifi_off) {"):]
+    # review: a SET-WIFI drops a join scan in flight, so its result cannot move the light off the new network
+    assert radio_on.index("if (join.scanning) {") < radio_on.index("WiFi.scanDelete();") < radio_on.index("WiFi.begin(")
+    assert radio_on.index("WiFi.begin(") < radio_on.index("tally_join_begun(&join, millis());")
 
 
 def test_no_password_in_the_join_logs():

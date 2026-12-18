@@ -468,12 +468,20 @@ The rules the code keeps:
 - **`wififp=` = the FRONT network**, whichever one the light joined; VERSION adds `nets=<n>` after it.
   `cambox_tally.py` is unchanged (it re-sends SET-WIFI only when the front is not its credential): no
   camera-box contract change.
-- **Join (`joinCheck`):** 20 s (`JOIN_TRY_MS`) without a link with 2+ stored = a failed try: disconnect,
-  async scan (dropped after 15 s), `tally_nets_pick` = the seen networks, fewest failed tries, then the
-  most recent; none seen / scan failed = all of them. A link clears the count. One network stored = the
-  v15 behaviour. Never with the radio off (cambox), never during a roam scan (and a roam never starts
-  during a join scan); `roamUnpin` and `wifiStation` restart the 20 s timer. `wifi_ssid`/`wifi_pass` =
-  the network in use (`net_cur`), the roam keeps to it.
-- **Sizes (v16 vs v15):** C3 app 1,251,599 of 1,310,720 B (95 %, +2.2 KB); S3 1,128,775 (86 %); ESP8266
-  image 445,968 B (+1.7 KB).
+- **Join:** the timer is pure (`tally_join_step` in `tally_nets.h`, host-tested step by step incl. the
+  millis rollover); `joinCheck` only carries out its actions (cancel scan / linked / failed / start scan /
+  pick). 20 s (`TALLY_JOIN_TRY_MS`) without a link with 2+ stored = a failed try: disconnect, async scan
+  (dropped after 15 s), `tally_nets_pick` = the seen networks, fewest failed tries, then the most recent;
+  none seen / no scan result = all of them. A link clears the count and logs `[wifi] linked on <ssid>
+  (network k of n stored)` once. One network stored = the v15 behaviour. Never with the radio off
+  (cambox, `idle`); no NEW scan while USB is active (the radio goes off 10 s later) or a roam scan runs
+  (`hold`), and a roam never starts during a join scan. `roamUnpin`, `wifiStation` and `SET-WIFI` restart
+  the 20 s (`tally_join_begun`); `SET-WIFI` with the radio on drops a join scan in flight first.
+  `wifi_ssid`/`wifi_pass` = the network in use (`net_cur`), the roam keeps to it.
+- **ESP8266 scan caveat (core 3.1.2):** `scanDelete()` does not clear `_scanStarted`; a radio switched off
+  mid-scan may leave every later async scan "running" until reboot (join then always picks blind after
+  15 s, roam never moves). The join path avoids it by never starting a scan while USB is active; the old
+  roam path had the same exposure before v16.
+- **Sizes (v16 vs v15):** C3 app 1,251,799 of 1,310,720 B (95 %, +2.4 KB); S3 1,128,931 (86 %); ESP8266
+  image 446,160 B (+1.9 KB).
 - **Still a bench item:** a light joining the old network with the new one gone (needs the lights on v16).

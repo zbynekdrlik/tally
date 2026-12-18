@@ -89,4 +89,69 @@ static inline int tally_nets_pick(int n, const uint8_t *fails, const uint8_t *se
   return best;
 }
 
+// The join timer (joinCheck in the sketch carries out what it returns). A begin() with no link for
+// TALLY_JOIN_TRY_MS = a failed try; with 2+ networks stored that starts an async scan, whose result (or
+// TALLY_JOIN_SCAN_TIMEOUT_MS without one) is followed by a pick. One network = no fallback (the core's
+// auto-reconnect retries it, as before v16).
+#define TALLY_JOIN_TRY_MS 20000u
+#define TALLY_JOIN_SCAN_TIMEOUT_MS 15000u
+
+typedef struct {
+  uint32_t join_at; // the last begin(), or the last moment the link was up
+  uint32_t scan_at;
+  uint8_t scanning; // a join scan is in flight
+  uint8_t linked;   // the link was up at the last step
+} tally_join;
+
+// actions, a bit set, carried out in this order
+#define TALLY_JOIN_CANCEL_SCAN 1u // WiFi.scanDelete(): the scan is no longer wanted
+#define TALLY_JOIN_LINKED 2u      // the link came up: clear the network's failed tries, log which one
+#define TALLY_JOIN_FAILED 4u      // the network in use failed its try: count it
+#define TALLY_JOIN_START_SCAN 8u  // disconnect + async scan
+#define TALLY_JOIN_PICK 16u       // read the scan (scan_n >= 0) or not, free it, pick, join
+
+// a begin() just happened (setup, the radio back on, SET-WIFI, a roam unpin, a join)
+static inline void tally_join_begun(tally_join *j, uint32_t now) {
+  j->join_at = now;
+  j->linked = 0;
+}
+
+// idle = the radio is off (a cambox drives the light) or no network is stored; hold = do not start a
+// scan now (USB is active, so the radio goes off soon; or a roam scan runs); scan_n = WiFi.scanComplete()
+// while scanning (-1 = still running, < -1 = failed, >= 0 = the number of APs)
+static inline unsigned tally_join_step(tally_join *j, uint32_t now, int idle, int connected, int hold, int nets_n,
+                                       int scan_n) {
+  unsigned act = 0;
+  if (idle) {
+    if (j->scanning) act |= TALLY_JOIN_CANCEL_SCAN;
+    j->scanning = 0;
+    j->linked = 0;
+    j->join_at = now;
+    return act;
+  }
+  if (connected) {
+    if (j->scanning) act |= TALLY_JOIN_CANCEL_SCAN;
+    if (!j->linked) act |= TALLY_JOIN_LINKED;
+    j->scanning = 0;
+    j->linked = 1;
+    j->join_at = now;
+    return act;
+  }
+  j->linked = 0; // the link fell: the try is counted from the last moment it was up
+  if (j->scanning) {
+    if (scan_n == -1 && (uint32_t)(now - j->scan_at) <= TALLY_JOIN_SCAN_TIMEOUT_MS) return 0;
+    j->scanning = 0;
+    return TALLY_JOIN_PICK;
+  }
+  if ((uint32_t)(now - j->join_at) < TALLY_JOIN_TRY_MS) return 0;
+  if (nets_n < 2) {
+    j->join_at = now;
+    return 0;
+  }
+  if (hold) return 0;
+  j->scanning = 1;
+  j->scan_at = now;
+  return TALLY_JOIN_FAILED | TALLY_JOIN_START_SCAN;
+}
+
 #endif
