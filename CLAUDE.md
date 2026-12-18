@@ -8,7 +8,7 @@ Imported from camera-box with history (tally#3, camera-box#1599, owner 14.12.202
 ## Ownership
 
 - **tally** develops and RELEASES: every merge to `main` publishes `vX.Y.Z` (from `VERSION`) with the
-  firmware dir tarball, the three images, the service tarball and `SHA256SUMS` (`scripts/package-release.sh`).
+  firmware dir tarball, the five images, the service tarball and `SHA256SUMS` (`scripts/package-release.sh`).
 - **camera-box** installs a PINNED tally release on the rig (setup-strih 16f / verify-strih 42,
   `cambox-tally-deploy.sh`, `tally-firmware.sh`, `tally-creds-exec.sh`). A change to release file names,
   install paths or a unit's command line is a contract change: ticket in camera-box.

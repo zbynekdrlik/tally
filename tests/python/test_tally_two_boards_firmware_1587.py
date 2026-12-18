@@ -46,7 +46,8 @@ def _board_blocks():
 def test_the_sketch_builds_for_exactly_the_two_boards():
     s = _code()
     assert "#if defined(ESP8266)\n#include <ESP8266WiFi.h>\n#include <Hash.h>" in s
-    assert "#elif defined(CONFIG_IDF_TARGET_ESP32S3)\n#include <WiFi.h>" in s
+    # tally#2: the C3 shares the S3's ESP32 branch
+    assert "#elif defined(CONFIG_IDF_TARGET_ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32C3)\n#include <WiFi.h>" in s
     assert "#error" in s and '#include "tally_matrix.h"' in s
 
 
@@ -256,12 +257,17 @@ def test_the_build_ships_both_image_sets_and_both_flashers(tmp_path):
     r = subprocess.run(["bash", str(esp / "build-firmware.sh"), str(out)], capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stdout + r.stderr
     builds = [json.loads(x) for x in (tmp_path / "acli.log").read_text().splitlines()]
-    assert [b["fqbn"] for b in builds] == ["esp8266:esp8266:d1_mini", "esp32:esp32:esp32s3:CDCOnBoot=cdc"]
+    assert [b["fqbn"] for b in builds] == ["esp8266:esp8266:d1_mini", "esp32:esp32:esp32s3:CDCOnBoot=cdc",
+                                           "esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio"]
     # never secrets.h; issue 1595: + the WiFi fingerprint header; tally#1/#2: + the roam / heat header
-    assert all(b["files"] == ["WsTally.ino", "tally_matrix.h", "tally_roam.h", "tally_wifi_fp.h"] for b in builds)
+    # tally#2: + the C3 button header
+    assert all(b["files"] == ["WsTally.ino", "tally_button.h", "tally_matrix.h", "tally_roam.h", "tally_wifi_fp.h"]
+               for b in builds)
     assert (out / "tally-firmware.bin").read_bytes() == b"\xe9app-d1_mini"
     assert (out / "tally-firmware-esp32s3.bin").read_bytes() == b"\xe9merged-esp32s3"
     assert (out / "tally-firmware-esp32s3-ota.bin").read_bytes() == b"\xe9app-esp32s3"
+    assert (out / "tally-firmware-esp32c3.bin").read_bytes() == b"\xe9merged-esp32c3"
+    assert (out / "tally-firmware-esp32c3-ota.bin").read_bytes() == b"\xe9app-esp32c3"
     assert (out / "FIRMWARE_VERSION").read_text() == (REPO / "tally/esp/FIRMWARE_VERSION").read_text()
     s3 = out / "flasher/esp32s3"
     assert (s3 / "esptool/__init__.py").read_text() == "# esptool 4.14\n"

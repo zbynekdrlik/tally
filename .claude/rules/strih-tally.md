@@ -427,3 +427,22 @@ The rules the code keeps:
   proven by host tests + the CI build of both images only.
 - Tests: `tests/python/test_tally_roam_heat_12.py`.
 
+
+## The ESP32-C3 ring light: a third board (tally#2, PP 16.-18.12.2026)
+
+- **Wiring, read from the friend's firmware and confirmed by eye:** 7 WS2812 GRB on GPIO6 (pixel 0 =
+  centre), GPIO7 driven low, GPIO9 = the BOOT button. No DIP switches: the number comes from the cambox
+  (`SET-ID`, stored in NVS) or the button (v14: hold 1 s = show it, then short presses within 6 s = next
+  number 1..8; a short press otherwise = brightness).
+- **Same USB id as the S3 (303a:1001).** VERSION says `board=esp32c3`; a SILENT 303a light is asked by
+  `detect_board` (esptool 4.14 `--chip auto ... --after no_reset chip_id`) before its recovery flash.
+- **After a flash esptool must use `--after watchdog_reset` on a C3** (`AFTER_FLASH`): `hard_reset` leaves
+  it in its download mode.
+- **A light with the friend's "tally-c3" firmware switches its USB off ~1 s after power-on:** nothing can
+  flash it unless the BOOT button is HELD while it is plugged in (download mode stays on USB).
+- **Build:** `FQBN_C3="esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio"`; the sketch uses ~95 % of the
+  1.25 MB app slot (default partitions, two OTA slots): a growing feature needs a partition decision.
+- **After any cambox flash** the bridge rejoins the relay and sends no line for `POST_FLASH_QUIET_S`:
+  an S3 written to while it booted stayed deaf on USB (cam2 + cam5, 17.12.2026) until a reset.
+- **PP rig WiFi = the NEW password** (measured 18.12.2026 on cam7's light: old = `wifi=4` connect
+  failed, new = joined strih-pp, -75 dBm).

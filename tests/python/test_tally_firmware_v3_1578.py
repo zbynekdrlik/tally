@@ -34,7 +34,8 @@ def test_fw_version_matches_the_version_file():
     # v10: a visible idle dot on the matrix
     # v11 (issue 1595): VERSION carries wififp=, the fingerprint of the stored WiFi
     # v12 (tally#1, tally#2): LINK to the relay, roaming to a stronger AP, the S3 heat guard
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "12"
+    # v13 (tally#2): the ESP32-C3 ring light; v14: its button sets the number and the brightness
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "14"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():

@@ -23,6 +23,12 @@ v4 (issue 1587, owner 10.12.2026): two boards. The old ESP8266 lights sit behind
 The light's own `board=` in VERSION picks the image; a light that never answers is taken by its USB id.
 Each board has its image and its esptool in the artifact (BOARD_FLASH).
 
+tally#2 (17.12.2026): a third board, the ESP32-C3 ring light, also on Espressif's USB (303a:1001, the
+same id as the S3). Its VERSION says `board=esp32c3`; a silent 303a light is asked by esptool which chip
+it is (`detect_board`) before its recovery flash. After a flash the light gets POST_FLASH_QUIET_S with no
+line and the relay is rejoined, so the first lines it reads are the current state, not the frames queued
+during the flash (cam2 + cam5, 17.12.2026: an S3 written while it booted stayed deaf on USB).
+
 v11 lights (issue 1595, owner 13.12.2026: the rig WiFi gets a new password): VERSION carries `wififp=`,
 the first 8 hex of SHA-256(ssid TAB password) of the WiFi the light stores. A light whose fingerprint
 is not the one of this cambox's credential gets SET-WIFI too, not only a light with `wifi=none`; a light
@@ -141,6 +147,7 @@ def usb_vendor(dev, sysfs="/sys"):
 
 
 def light_chip(dev, sysfs="/sys"):
+    dev = os.path.realpath(dev)  # a --device /dev/serial/by-id/... link: its tty's name
     """The chip a tty's USB vendor says (esp8266 / esp32s3), or None for any other device."""
     return LIGHT_USB_CHIPS.get(usb_vendor(dev, sysfs))
 
@@ -290,7 +297,15 @@ def read_conf(path):
 BOARD_FLASH = {
     "esp8266": {"image": "tally-firmware.bin", "esptool": ("flasher", "esptool.py")},
     "esp32s3": {"image": "tally-firmware-esp32s3.bin", "esptool": ("flasher", "esp32s3", "esptool.py")},
+    # tally#2: esptool 4.14 (flasher/esp32s3) writes the C3 too
+    "esp32c3": {"image": "tally-firmware-esp32c3.bin", "esptool": ("flasher", "esp32s3", "esptool.py")},
 }
+# How esptool leaves each chip after a flash. A C3 left with hard_reset stays in its download mode
+# (17.12.2026, cam6/cam7); its RTC watchdog reset starts the new firmware.
+AFTER_FLASH = {"esp32c3": "watchdog_reset"}
+POST_FLASH_QUIET_S = 3.0
+DETECT_TIMEOUT_S = 30.0
+
 
 
 def board_image(fwdir, board):
@@ -533,8 +548,31 @@ def flash_cmd(fwdir, binp, dev, board="esp8266"):
     """The esptool argv writing a board's whole image at 0x0 (esp8266: the core's esptool 3.0; esp32s3:
     esptool 4.14, whose --chip check refuses another chip on that port)."""
     return [sys.executable, os.path.join(fwdir, *BOARD_FLASH[board]["esptool"]), "--chip", board,
-            "--port", dev, "--baud", FLASH_BAUD, "--before", "default_reset", "--after", "hard_reset",
-            "write_flash", "0x0", binp]
+            "--port", dev, "--baud", FLASH_BAUD, "--before", "default_reset",
+            "--after", AFTER_FLASH.get(board, "hard_reset"), "write_flash", "0x0", binp]
+
+
+CHIP_WORDS = {"ESP32-C3": "esp32c3", "ESP32-S3": "esp32s3"}
+
+
+def detect_board(fwdir, dev):
+    """tally#2: the board of a silent Espressif-USB light (S3 or C3 share 303a:1001), asked from its ROM
+    with esptool 4.14 (`--chip auto chip_id`, left in its download mode for the flash), or None."""
+    tool = os.path.join(fwdir, *BOARD_FLASH["esp32s3"]["esptool"])
+    if not os.path.isfile(tool):
+        return None
+    try:
+        r = subprocess.run([sys.executable, tool, "--chip", "auto", "--port", dev, "--before", "default_reset",
+                            "--after", "no_reset", "chip_id"], capture_output=True, text=True,
+                           timeout=DETECT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None
+    for line in (r.stdout + r.stderr).splitlines():
+        if line.startswith(("Chip is ", "Detecting chip type...")):
+            for word, board in CHIP_WORDS.items():
+                if word in line:
+                    return board
+    return None
 
 
 def flash(fwdir, binp, dev, board="esp8266"):
@@ -727,6 +765,11 @@ def run(args, gate=None, snapshot=None):
                 else:
                     held = None
                     board = keeper.board()
+                    if keeper.info is None and keeper.chip == "esp32s3":  # 303a: an S3 or a C3
+                        found = detect_board(args.firmware_dir, dev)
+                        LOG.info("silent Espressif light on %s: esptool says %s", dev, found or "nothing")
+                        if found:
+                            board = keeper.chip = found
                     LOG.warning("FLASH %s: %s, the %s image, esptool at %s baud", dev, reason, board, FLASH_BAUD)
                     try:
                         os.write(fd, b"UPDATING\n")  # violet "do not unplug"; esptool resets it next
@@ -738,6 +781,11 @@ def run(args, gate=None, snapshot=None):
                     ok, detail = flash(args.firmware_dir, board_image(args.firmware_dir, board), dev, board)
                     keeper.flash_done(dev, ok, time.monotonic())
                     (LOG.info if ok else LOG.warning)("FLASH %s %s: %s", dev, "done" if ok else "FAILED", detail)
+                    # the light boots in quiet; the rejoined relay sends it the state of now
+                    relay.close()
+                    keeper.relay_lost()
+                    relay_retry = 0.0
+                    gate.sleep(POST_FLASH_QUIET_S)
                     continue
             elif held is not None:
                 held = None

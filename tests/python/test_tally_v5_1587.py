@@ -98,8 +98,8 @@ def test_the_version_is_12_on_both_sides():
     # v6 (owner 11.12.2026): the identity blink only for 10 s; v7: the S3 runs cooler
     # v10: a visible idle dot on the matrix; v11 (issue 1595): the stored WiFi's fingerprint in VERSION
     # v12 (tally#1, tally#2): LINK, roaming, the heat guard
-    assert "#define FW_VERSION 12" in _code()
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "12"
+    assert "#define FW_VERSION 14" in _code()
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "14"
 
 
 def test_the_letter_is_stored_after_the_v4_bytes_and_set_over_usb_only():

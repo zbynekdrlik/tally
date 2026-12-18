@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # Package one tally release (camera-box#1599: camera-box installs a PINNED tally release on the rig).
 # Usage: scripts/package-release.sh FIRMWARE_DIR OUT_DIR
-#   FIRMWARE_DIR = the output of tally/esp/build-firmware.sh (the three images, FIRMWARE_VERSION, flasher/)
+#   FIRMWARE_DIR = the output of tally/esp/build-firmware.sh (the five images, FIRMWARE_VERSION, flasher/)
 # Writes into OUT_DIR, for the version in ./VERSION (vX.Y.Z):
 #   tally-firmware-vX.Y.Z.tar.gz  the whole firmware dir as tally-firmware/ (what camera-box's
 #                                 scripts/lib/tally-firmware.sh installs: images + FIRMWARE_VERSION + flasher/)
-#   tally-firmware.bin, tally-firmware-esp32s3.bin, tally-firmware-esp32s3-ota.bin  the images alone
+#   tally-firmware.bin, tally-firmware-esp32s3.bin, tally-firmware-esp32s3-ota.bin,
+#   tally-firmware-esp32c3.bin, tally-firmware-esp32c3-ota.bin  the images alone (tally#2: + the C3)
 #   tally-service-vX.Y.Z.tar.gz   the service files under their repo paths (scripts/, systemd/)
 #   SHA256SUMS                    sha256 of every file above
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fw="${1:?usage: package-release.sh FIRMWARE_DIR OUT_DIR}"
 out="${2:?usage: package-release.sh FIRMWARE_DIR OUT_DIR}"
-IMAGES=(tally-firmware.bin tally-firmware-esp32s3.bin tally-firmware-esp32s3-ota.bin)
+IMAGES=(tally-firmware.bin tally-firmware-esp32s3.bin tally-firmware-esp32s3-ota.bin
+  tally-firmware-esp32c3.bin tally-firmware-esp32c3-ota.bin)
 SERVICE_FILES=(scripts/strih_tally.py scripts/strih_tally_decision.py scripts/rig_contract.py scripts/cambox_tally.py
   scripts/tally-set-id-of.py systemd/strih-tally.service.in systemd/strih-tally-mdns.service
   systemd/cambox-tally.service)

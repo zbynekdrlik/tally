@@ -6,7 +6,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 PKG = REPO / "scripts" / "package-release.sh"
-IMAGES = ("tally-firmware.bin", "tally-firmware-esp32s3.bin", "tally-firmware-esp32s3-ota.bin")
+IMAGES = ("tally-firmware.bin", "tally-firmware-esp32s3.bin", "tally-firmware-esp32s3-ota.bin",
+          "tally-firmware-esp32c3.bin", "tally-firmware-esp32c3-ota.bin")  # tally#2: + the C3
 VER = "v" + (REPO / "VERSION").read_text().strip()
 
 
