@@ -153,8 +153,8 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
 - The cambox computes the same over its credential and sends `SET-WIFI` when they differ, so a new rig
   WiFi password reaches every light on a cambox USB. A WiFi-only light gets it by being plugged into any
   cambox once.
-- A light stores ONE WiFi: change the cambox credential at or after the AP switch, never before, and
-  plug a WiFi-only light in only after the switch.
+- Before v16 a light stored ONE WiFi: change the cambox credential at or after the AP switch, never
+  before, and plug a WiFi-only light in only after the switch. From v16 it keeps the older ones too (below).
 - A `SET-WIFI` while a cambox has the radio off only stores the WiFi; the light joins it when USB goes
   silent.
 
@@ -170,3 +170,21 @@ wireless hand cameras behind a Teradek have no cambox and stay on WiFi.
 - **Heat guard (S3):** the brightness cap follows the chip temperature: 24/255 below 70 C, half from
   70 C, a quarter from 80 C, never under 6/255 (the light never goes dark); back down only 3 C under a step. `[heat]` line per step.
 
+## Firmware v16: several stored WiFi networks (tally#9, 18.12.2026)
+
+- A light stores up to 3 WiFi networks (`WsTally/tally_nets.h`, pure C), most recent first. `SET-WIFI`
+  keeps its wire format and puts the network at the FRONT: already the front = no write; stored further
+  back = moved to the front; new = inserted, the oldest past 3 dropped. The same SSID with another
+  password is another network, so a rig password change keeps BOTH the old and the new one.
+- EEPROM: slot 0 = the v2 bytes (magic [1], SSID [2..34], password [35..99]), so a light updated over the
+  air keeps its WiFi; slots 1 and 2 = [170..268] and [269..367], the same shape (`EEPROM_SIZE` 368).
+- `VERSION` adds `nets=<count>` after `wififp=`; `wififp=` stays the fingerprint of the FRONT network
+  (what a cambox sent last), so the cambox side is unchanged.
+- Join: the light starts on the front network. No link for 20 s with 2+ networks stored = a failed try:
+  it scans in the background and joins the stored network the scan saw with the fewest failed tries,
+  then the most recent (`[wifi] ... joining <ssid> (network k of n stored, ...)`). A link clears that
+  network's count; nothing seen or a failed scan = choose among all of them. One network stored = as
+  before (auto-reconnect retries it). Never while a cambox holds the radio off, and never at the same
+  time as a roam scan.
+- The credential order of v11 relaxes: a light plugged into a cambox with the NEW credential before the AP
+  switch keeps the old network as its second one and falls back to it.

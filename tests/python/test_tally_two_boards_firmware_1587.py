@@ -263,8 +263,9 @@ def test_the_build_ships_both_image_sets_and_both_flashers(tmp_path):
     assert [b["fqbn"] for b in builds] == ["esp8266:esp8266:d1_mini", "esp32:esp32:esp32s3:CDCOnBoot=cdc",
                                            "esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio"]
     # never secrets.h; issue 1595: + the WiFi fingerprint header; tally#1/#2: + the roam / heat header
-    # tally#2: + the C3 button header
-    assert all(b["files"] == ["WsTally.ino", "tally_button.h", "tally_matrix.h", "tally_roam.h", "tally_wifi_fp.h"]
+    # tally#2: + the C3 button header; tally#9: + the stored-networks header
+    assert all(b["files"] == ["WsTally.ino", "tally_button.h", "tally_matrix.h", "tally_nets.h", "tally_roam.h",
+                              "tally_wifi_fp.h"]
                for b in builds)
     assert (out / "tally-firmware.bin").read_bytes() == b"\xe9app-d1_mini"
     assert (out / "tally-firmware-esp32s3.bin").read_bytes() == b"\xe9merged-esp32s3"

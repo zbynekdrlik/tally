@@ -34,6 +34,8 @@
 #include "tally_roam.h"
 // tally#2 (v14): the button of the ESP32-C3 ring light (it has no DIP switches)
 #include "tally_button.h"
+// tally#9 (v16): several stored WiFi networks, most recent first; the light joins the best known one
+#include "tally_nets.h"
 
 #if defined(ESP8266)
 // The old lights: Wemos D1 mini + CH340 USB serial (USB id 1a86), a 7-pixel NeoPixel ring on GPIO0
@@ -88,7 +90,8 @@
 // v12 (tally#1, tally#2): LINK rssi= temp= to the relay every 10 s, roaming to a stronger AP, the heat guard.
 // v13 (tally#2): the ESP32-C3 ring light, a third board. v14: its button (number, brightness).
 // v15 (tally#2, owner 18.12.2026): the C3's onboard LED dark, the heartbeat, the button's dots + fill.
-#define FW_VERSION 15
+// v16 (tally#9): up to TALLY_NETS_MAX stored WiFi networks; a failed join falls back to another one.
+#define FW_VERSION 16
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -97,7 +100,9 @@
 // (v5, both boards, issue 1587). A firmware update over USB or OTA writes only the app region on the
 // ESP8266, so all of it survives the update; on the ESP32-S3 (EEPROM = NVS) an OTA update keeps it and
 // a USB flash of the merged image clears it (the cambox sends WiFi, OTA password and id again at once).
-#define EEPROM_SIZE 170
+// v16 (tally#9): [170..268] and [269..367] = WiFi slots 1 and 2, each [base] WIFI_MAGIC, +1 SSID, +34
+// password, the shape of slot 0 at [1] (tally_nets.h); slot 0 = the most recent, so v15's WiFi stays it.
+#define EEPROM_SIZE TALLY_NET_EE_END
 #define EE_LUMI 0
 #define EE_WIFI_MAGIC 1
 #define EE_SSID 2
@@ -115,6 +120,11 @@
 #define EE_LETTER_MAGIC 168
 #define EE_LETTER 169
 #define LETTER_MAGIC 0x4C
+// tally#9: slot 0 of tally_nets.h IS the v2 WiFi bytes, and slots 1.. start right after the letter
+static_assert(EE_WIFI_MAGIC == TALLY_NET_EE_SLOT0 && EE_SSID == EE_WIFI_MAGIC + 1 &&
+                  EE_PASS == EE_SSID + EE_SSID_MAX + 1, "tally_nets.h slot 0 = the v2 WiFi bytes");
+static_assert(EE_SSID_MAX == TALLY_NET_SSID_MAX && EE_PASS_MAX == TALLY_NET_PASS_MAX, "WiFi lengths");
+static_assert(TALLY_NET_EE_MORE == EE_LETTER + 1, "tally_nets.h slots 1.. follow the v5 bytes");
 // issue 1587 (owner 11.12.2026): the light's own letter (A, B, C, ... one per board, set once over USB
 // with SET-LETTER), so the owner can name it ("A") when it should move to another camera; 0 = none.
 char light_letter = 0;
@@ -135,8 +145,21 @@ unsigned long updating_since = 0;
 #define WIFI_SSID ""
 #define WIFI_PASS ""
 #endif
+// the network in use (the one being joined): one of nets[], net_cur
 char wifi_ssid[EE_SSID_MAX + 1] = "";
 char wifi_pass[EE_PASS_MAX + 1] = "";
+// tally#9 (v16): the stored networks, most recent first (nets[0] = what a cambox sent last)
+tally_net nets[TALLY_NETS_MAX];
+int nets_n = 0;
+int net_cur = 0;
+uint8_t net_fails[TALLY_NETS_MAX]; // failed tries since power-on or the last SET-WIFI; a link clears it
+// a begin() with no link for JOIN_TRY_MS = a failed try: with 2+ networks stored the light scans (async)
+// and joins the best one (joinCheck); one network stored = auto-reconnect retries it, as before v16
+#define JOIN_TRY_MS 20000
+#define JOIN_SCAN_TIMEOUT_MS 15000
+unsigned long join_at = 0;
+bool join_scanning = false;
+unsigned long join_scan_at = 0;
 
 // issue 1578: ONE firmware for both venues. tally.lan is the venue's strih on both routers
 // (SNV -> strih-snv, PP -> strih-pp), unicast DNS, no mDNS needed.
@@ -377,17 +400,50 @@ bool usbActive(unsigned long now) {
 
 void parseMessage( uint8_t * payload );
 
-// issue 1578: the WiFi in use: EEPROM when stored there, else the compiled-in default (dev builds).
-void loadWifi() {
-  if (EEPROM.read(EE_WIFI_MAGIC) == WIFI_MAGIC) {
-    for (int i = 0; i < EE_SSID_MAX; i++) wifi_ssid[i] = (char)EEPROM.read(EE_SSID + i);
-    for (int i = 0; i < EE_PASS_MAX; i++) wifi_pass[i] = (char)EEPROM.read(EE_PASS + i);
-    wifi_ssid[EE_SSID_MAX] = 0;
-    wifi_pass[EE_PASS_MAX] = 0;
-  } else {
-    strncpy(wifi_ssid, WIFI_SSID, EE_SSID_MAX);
-    strncpy(wifi_pass, WIFI_PASS, EE_PASS_MAX);
+// tally#9 (v16): the network in use = nets[k] (none stored: empty, USB only until SET-WIFI)
+void useNet(int k) {
+  net_cur = (k >= 0 && k < nets_n) ? k : 0;
+  memset(wifi_ssid, 0, sizeof wifi_ssid);
+  memset(wifi_pass, 0, sizeof wifi_pass);
+  if (nets_n > 0) {
+    strncpy(wifi_ssid, nets[net_cur].ssid, EE_SSID_MAX);
+    strncpy(wifi_pass, nets[net_cur].pass, EE_PASS_MAX);
   }
+}
+
+// issue 1578: the WiFi from EEPROM, else the compiled-in default (dev builds). tally#9 (v16): every stored
+// slot, most recent first (a slot without its magic or with an empty SSID is skipped); the front is used.
+void loadWifi() {
+  nets_n = 0;
+  memset(nets, 0, sizeof nets);
+  memset(net_fails, 0, sizeof net_fails);
+  for (int k = 0; k < TALLY_NETS_MAX; k++) {
+    if (EEPROM.read(tally_net_ee_base(k)) != WIFI_MAGIC) continue;
+    tally_net *net = &nets[nets_n];
+    for (int i = 0; i < EE_SSID_MAX; i++) net->ssid[i] = (char)EEPROM.read(tally_net_ee_ssid(k) + i);
+    for (int i = 0; i < EE_PASS_MAX; i++) net->pass[i] = (char)EEPROM.read(tally_net_ee_pass(k) + i);
+    net->ssid[EE_SSID_MAX] = 0;
+    net->pass[EE_PASS_MAX] = 0;
+    if (net->ssid[0]) nets_n++;
+    else memset(net, 0, sizeof *net);
+  }
+  if (nets_n == 0 && WIFI_SSID[0]) {
+    strncpy(nets[0].ssid, WIFI_SSID, EE_SSID_MAX);
+    strncpy(nets[0].pass, WIFI_PASS, EE_PASS_MAX);
+    nets_n = 1;
+  }
+  useNet(0);
+}
+
+// tally#9 (v16): every slot written (an unused one loses its magic), one commit
+void saveWifi() {
+  for (int k = 0; k < TALLY_NETS_MAX; k++) {
+    bool used = k < nets_n;
+    for (int i = 0; i < EE_SSID_MAX; i++) EEPROM.write(tally_net_ee_ssid(k) + i, used ? (uint8_t)nets[k].ssid[i] : 0);
+    for (int i = 0; i < EE_PASS_MAX; i++) EEPROM.write(tally_net_ee_pass(k) + i, used ? (uint8_t)nets[k].pass[i] : 0);
+    EEPROM.write(tally_net_ee_base(k), used ? WIFI_MAGIC : 0);
+  }
+  EEPROM.commit();
 }
 
 // where the id came from: usb = a cambox's SET-ID this power-on, dip = the ESP8266's switches,
@@ -402,13 +458,14 @@ const char *idSource() {
 }
 
 void reportVersion() {
-  // issue 1595: the first 8 hex of SHA-256(ssid TAB password) of the WiFi in use ('-' = none), never the
-  // password: its cambox sends SET-WIFI when it is not the one of the cambox's own credential
+  // issue 1595: the first 8 hex of SHA-256(ssid TAB password) ('-' = none), never the password: its
+  // cambox sends SET-WIFI when it is not the one of the cambox's own credential. tally#9 (v16): of the
+  // FRONT network (what a cambox sent last), whichever one the light is joined to; nets= how many it holds
   char fp[9] = "-";
-  if (wifi_ssid[0]) tally_wifi_fp(wifi_ssid, wifi_pass, fp);
-  USE_SERIAL.printf("VERSION %d wifi=%s wififp=%s id=%d src=%s ota=%s board=%s letter=%c\n", FW_VERSION,
-                    wifi_ssid[0] ? "set" : "none", fp, tally_id, idSource(), ota_pass[0] ? "set" : "none",
-                    BOARD_NAME, light_letter ? light_letter : '-');
+  if (nets_n > 0) tally_wifi_fp(nets[0].ssid, nets[0].pass, fp);
+  USE_SERIAL.printf("VERSION %d wifi=%s wififp=%s nets=%d id=%d src=%s ota=%s board=%s letter=%c\n", FW_VERSION,
+                    nets_n > 0 ? "set" : "none", fp, nets_n, tally_id, idSource(),
+                    ota_pass[0] ? "set" : "none", BOARD_NAME, light_letter ? light_letter : '-');
 }
 
 void loadLetter() {
@@ -543,6 +600,7 @@ void wifiStation() {
 #endif
   WiFi.setAutoReconnect(true);
   if (wifi_ssid[0]) WiFi.begin(wifi_ssid, wifi_pass); // none stored: USB only until SET-WIFI
+  join_at = millis(); // tally#9: the network in use gets its JOIN_TRY_MS before another one is tried
 }
 
 // issue 1587: the radio off while a cambox drives the light, back on when USB goes silent.
@@ -628,25 +686,26 @@ void setWifi(const char *arg) {
     USE_SERIAL.printf("WIFI-SET refused (want SET-WIFI <ssid>TAB<password>, ssid 1-%d, password 0-%d)\n", EE_SSID_MAX, EE_PASS_MAX);
     return;
   }
-  // an unchanged WiFi costs no EEPROM write and no reconnect (a sender may repeat it)
-  if (EEPROM.read(EE_WIFI_MAGIC) == WIFI_MAGIC && strlen(wifi_ssid) == sl && strncmp(wifi_ssid, arg, sl) == 0 &&
-      strlen(wifi_pass) == pl && strncmp(wifi_pass, tab + 1, pl) == 0) {
+  // tally#9 (v16): the network goes to the FRONT; an older one stays stored (the same SSID with the old
+  // password included), the oldest past TALLY_NETS_MAX is dropped. Already the stored front = unchanged:
+  // no EEPROM write and no reconnect (a sender may repeat it).
+  int put = tally_nets_put(nets, &nets_n, TALLY_NETS_MAX, arg, sl, tab + 1, pl);
+  if (put == 0 && EEPROM.read(EE_WIFI_MAGIC) == WIFI_MAGIC) {
     USE_SERIAL.printf("WIFI-SET ok (unchanged)\n");
     reportVersion();
     return;
   }
-  for (int i = 0; i < EE_SSID_MAX; i++) EEPROM.write(EE_SSID + i, i < (int)sl ? arg[i] : 0);
-  for (int i = 0; i < EE_PASS_MAX; i++) EEPROM.write(EE_PASS + i, i < (int)pl ? tab[1 + i] : 0);
-  EEPROM.write(EE_WIFI_MAGIC, WIFI_MAGIC);
-  EEPROM.commit();
-  loadWifi();
-  USE_SERIAL.printf("WIFI-SET ok ssid=%s\n", wifi_ssid);
+  saveWifi();
+  memset(net_fails, 0, sizeof net_fails);
+  useNet(0);
+  USE_SERIAL.printf("WIFI-SET ok ssid=%s (the most recent of %d stored)\n", wifi_ssid, nets_n);
   reportVersion();
   // issue 1595: a radio its cambox switched off (issue 1587) stays off: only stored here, wifiStation()
   // joins it when USB goes silent. A begin() would turn the radio on for the rest of the USB session.
   if (!wifi_off) {
     WiFi.disconnect();
     WiFi.begin(wifi_ssid, wifi_pass);
+    join_at = millis();
   }
 }
 
@@ -970,7 +1029,7 @@ bool onAir() {
 
 void roamCheck(unsigned long now) {
   if (!roam_scanning) {
-    if (wifi_off || WiFi.status() != WL_CONNECTED || !wifi_ssid[0] || onAir()) return;
+    if (wifi_off || join_scanning || WiFi.status() != WL_CONNECTED || !wifi_ssid[0] || onAir()) return;
     int rssi = (int)WiFi.RSSI();
     if (rssi == 0 || rssi >= TALLY_ROAM_WEAK_DBM) return;
     if (last_roam_scan != 0 && (unsigned long)(now - last_roam_scan) < roam_wait_ms) return;
@@ -1055,6 +1114,73 @@ void roamUnpin(unsigned long now) {
   roam_pinned = false;
   WiFi.disconnect();
   WiFi.begin(wifi_ssid, wifi_pass);
+  join_at = now; // tally#9: this begin() gets its own JOIN_TRY_MS before another stored network is tried
+}
+
+// tally#9 (v16): join stored network k (unpinned: any AP of it)
+void joinNet(int k, unsigned long now) {
+  useNet(k);
+  roam_pinned = false;
+  WiFi.disconnect();
+  WiFi.begin(wifi_ssid, wifi_pass);
+  join_at = now;
+  USE_SERIAL.printf("[wifi] t=%lus joining %s (network %d of %d stored, %d failed tries)\n", now / 1000, wifi_ssid,
+                    net_cur + 1, nets_n, (int)net_fails[net_cur]);
+}
+
+// tally#9 (v16): JOIN_TRY_MS without a link on the network in use = a failed try. With 2+ networks stored:
+// an async scan (never while the radio is off or a roam scan runs), then tally_nets_pick: the visible
+// stored networks, fewest failed tries, then the most recent. Nothing seen / the scan failed: all of them.
+void joinCheck(unsigned long now) {
+  if (wifi_off || nets_n == 0) {
+    if (join_scanning) {
+      WiFi.scanDelete();
+      join_scanning = false;
+    }
+    join_at = now;
+    return;
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    if (join_scanning) {
+      WiFi.scanDelete();
+      join_scanning = false;
+    }
+    net_fails[net_cur] = 0;
+    join_at = now;
+    return;
+  }
+  if (join_scanning) {
+    int n = WiFi.scanComplete();
+    bool timed_out = (unsigned long)(now - join_scan_at) > JOIN_SCAN_TIMEOUT_MS;
+    if (n == -1 && !timed_out) return; // still scanning
+    join_scanning = false;
+    uint8_t seen[TALLY_NETS_MAX] = {0};
+    for (int j = 0; j < n; j++) tally_nets_mark_seen(nets, nets_n, WiFi.SSID(j).c_str(), seen);
+    WiFi.scanDelete();
+    int pick = tally_nets_pick(nets_n, net_fails, n >= 0 ? seen : NULL);
+    if (pick < 0) {
+      USE_SERIAL.printf("[wifi] none of the %d stored networks in the scan (%d seen): trying them anyway\n", nets_n,
+                        n);
+      pick = tally_nets_pick(nets_n, net_fails, NULL);
+    } else if (n < 0) {
+      USE_SERIAL.printf("[wifi] scan %s (%d): choosing without it\n", timed_out ? "timed out" : "failed", n);
+    }
+    joinNet(pick, now);
+    return;
+  }
+  if ((unsigned long)(now - join_at) < JOIN_TRY_MS) return;
+  if (nets_n < 2) {
+    join_at = now; // the only network: auto-reconnect keeps trying it
+    return;
+  }
+  if (roam_scanning) return; // a roam scan ends (or is dropped) within ROAM_SCAN_TIMEOUT_MS
+  if (net_fails[net_cur] < 255) net_fails[net_cur]++;
+  USE_SERIAL.printf("[wifi] t=%lus no link %d s on %s (network %d of %d): scanning for the stored networks\n",
+                    now / 1000, JOIN_TRY_MS / 1000, wifi_ssid, net_cur + 1, nets_n);
+  WiFi.disconnect(); // a station still trying to join refuses a scan on the ESP32
+  WiFi.scanNetworks(true);
+  join_scanning = true;
+  join_scan_at = now;
 }
 
 // tally#2 (v12): the S3's brightness cap follows the chip temperature; a step change is logged and redrawn
@@ -1167,6 +1293,7 @@ void loop() {
   }
   roamCheck(currentMillis);
   roamUnpin(currentMillis);
+  joinCheck(currentMillis);
 
 	if(WiFi.status() == WL_CONNECTED) {
     webSocket.loop();
