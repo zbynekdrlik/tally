@@ -446,3 +446,10 @@ The rules the code keeps:
   an S3 written to while it booted stayed deaf on USB (cam2 + cam5, 17.12.2026) until a reset.
 - **PP rig WiFi = the NEW password** (measured 18.12.2026 on cam7's light: old = `wifi=4` connect
   failed, new = joined strih-pp, -75 dBm).
+- **v15 (owner 18.12.2026, from the friend's firmware, github.com/gavalierm/WsTally):** the C3's onboard
+  WS2812 (GPIO7) gets one black frame (`rgbLedWrite`) before the pin is held low (low alone never turns
+  off a latched WS2812); the idle dot flashes orange 40 ms on every `TALLY-PGM/PVW` (heartbeat, gray
+  only, never red/green); the button: LEDs fill while held, the number as white dots for 3 s (8 = every
+  other LED), a new brightness in yellow for 1.5 s, steps 255/128/48/16. `SET-LUMINANCE` floor = 16 on
+  the rings, 50 on the matrix; the idle gray never below 48; the value is stored 3 s after the last change.
+  Pure parts in `tally_button.h` (`tests/python/test_tally_v15_2.py`). Multi-WiFi (his item 4) = own ticket.

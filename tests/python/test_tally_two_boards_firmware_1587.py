@@ -125,7 +125,9 @@ def test_the_matrix_shows_the_number_then_the_state():
 def test_every_draw_is_capped_for_the_usb_power_budget():
     s = _code()
     assert "setBrightness(luminance)" not in s       # SET-LUMINANCE never reaches the LEDs uncapped
-    assert re.findall(r"setBrightness\((.*?)\);", s) == ["cappedBrightness(luminance)"] * 2
+    calls = re.findall(r"setBrightness\((.*?)\);", s)
+    # v15 (tally#2): doSignal takes the idle gray's floor (lumi), drawDots the C3's dots
+    assert calls == ["cappedBrightness(lumi)", "cappedBrightness(luminance)", "cappedBrightness(luminance)"]
     cap = _fn(s, "uint8_t cappedBrightness(")
     # tally#2 (v12): the cap is the heat guard's, which starts at BRIGHTNESS_CAP and only ever steps DOWN
     # (tally_heat_cap, tests/python/test_tally_roam_heat_12.py)
@@ -138,7 +140,8 @@ def test_the_ring_shapes_map_to_the_matrix():
     region = _fn(s, "bool inRegion(")
     assert "tally_matrix_is_centre(i)" in region and "(i == 0)" in region
     loop = _fn(s, "void loop(")
-    assert "doSignal(tally_color, R_DOT);" in loop and "doSignal(tally_color, R_RING);" in loop
+    # v15 (tally#2): the idle dot carries the heartbeat and its own brightness floor
+    assert "doSignal(hb ? heartbeat : gray, R_DOT, " in loop and "doSignal(tally_color, R_RING);" in loop
 
 
 def test_the_s3_ota_listens_where_the_esp8266_does():
