@@ -8,7 +8,10 @@ set -euo pipefail
 #     USB and pushed as is over the air;
 #   - esp32s3 (the 8x8 matrix lights, native USB): OUT_DIR/tally-firmware-esp32s3.bin (the merged image:
 #     bootloader + partitions + boot_app0 + app, written at 0x0 over USB) and
-#     OUT_DIR/tally-firmware-esp32s3-ota.bin (the app alone, pushed over the air).
+#     OUT_DIR/tally-firmware-esp32s3-ota.bin (the app alone, pushed over the air);
+#   - esp32c3 (the ring lights with an ESP32-C3, native USB; tally#2): OUT_DIR/tally-firmware-esp32c3.bin
+#     (merged, at 0x0 over USB) and OUT_DIR/tally-firmware-esp32c3-ota.bin (the app, over the air); the
+#     esptool 4.14 in flasher/esp32s3/ writes it too.
 # Plus OUT_DIR/FIRMWARE_VERSION (the FW_VERSION both report) and OUT_DIR/flasher/, pure python, so a
 # cambox (USB) and a strih (WiFi) update a light with no Arduino install:
 #   - flasher/: the pinned esp8266 core's own flashers: esptool.py + espressif/ + flasher_stub/ (never the
@@ -29,6 +32,8 @@ FQBN="esp8266:esp8266:d1_mini"
 # hwcdc (the default USB mode) + CDCOnBoot=cdc: `Serial` is the native USB port the cambox talks to;
 # the default partition table carries the two OTA app slots
 FQBN_S3="esp32:esp32:esp32s3:CDCOnBoot=cdc"
+# tally#2: the C3 ring light; FlashMode=dio, the mode its 4 MB flash boots in (read from its own firmware)
+FQBN_C3="esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashMode=dio"
 ESPTOOL_S3_URL="https://files.pythonhosted.org/packages/source/e/esptool/esptool-4.14.0.tar.gz"
 ESPTOOL_S3_SHA256="8432bebf1f1a545186b627bce16cff64cb04edfcdb06401c313020d695e95dec"
 INTELHEX_URL="https://files.pythonhosted.org/packages/py2.py3/i/intelhex/intelhex-2.3.0-py2.py3-none-any.whl"
@@ -53,9 +58,12 @@ mkdir -p "$work/WsTally" "$out"
 cp "$here/WsTally/WsTally.ino" "$here/WsTally/tally_matrix.h" "$here/WsTally/tally_wifi_fp.h" "$here/WsTally/tally_roam.h" "$here/WsTally/tally_button.h" "$work/WsTally/"
 "$cli" compile --fqbn "$FQBN" --output-dir "$work/build" "$work/WsTally"
 "$cli" compile --fqbn "$FQBN_S3" --output-dir "$work/build-s3" "$work/WsTally"
+"$cli" compile --fqbn "$FQBN_C3" --output-dir "$work/build-c3" "$work/WsTally"
 cp "$work/build/WsTally.ino.bin" "$out/tally-firmware.bin"
 cp "$work/build-s3/WsTally.ino.merged.bin" "$out/tally-firmware-esp32s3.bin"
 cp "$work/build-s3/WsTally.ino.bin" "$out/tally-firmware-esp32s3-ota.bin"
+cp "$work/build-c3/WsTally.ino.merged.bin" "$out/tally-firmware-esp32c3.bin"
+cp "$work/build-c3/WsTally.ino.bin" "$out/tally-firmware-esp32c3-ota.bin"
 
 data="$("$cli" config get directories.data)"
 core="$data/packages/esp8266/hardware/esp8266/${CORE##*@}/tools"
@@ -93,7 +101,8 @@ rm -f "$s3/intelhex/test.py" "$s3/intelhex/bench.py"
 find "$out/flasher" -name __pycache__ -prune -exec rm -rf {} +
 printf '%s\n' "$ver" > "$out/FIRMWARE_VERSION"
 # grep -c, never -q: -q closes the pipe early, strings dies on SIGPIPE and pipefail turns a hit into a miss
-for bin in tally-firmware.bin tally-firmware-esp32s3.bin tally-firmware-esp32s3-ota.bin; do
+for bin in tally-firmware.bin tally-firmware-esp32s3.bin tally-firmware-esp32s3-ota.bin \
+           tally-firmware-esp32c3.bin tally-firmware-esp32c3-ota.bin; do
   if [ "$(strings "$out/$bin" | grep -c "venue-tally" || true)" != 0 ]; then
     echo "$bin carries the secrets.h example WiFi: refusing" >&2; exit 1
   fi

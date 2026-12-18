@@ -196,6 +196,7 @@ WIFI_SOURCES = ("dip", "nvs", "none")
 OTA_IMAGES = {
     "esp8266": ("tally-firmware.bin", "flasher"),
     "esp32s3": ("tally-firmware-esp32s3-ota.bin", "flasher/esp32s3"),
+    "esp32c3": ("tally-firmware-esp32c3-ota.bin", "flasher/esp32s3"),  # tally#2: the same esp32 espota
 }
 
 
