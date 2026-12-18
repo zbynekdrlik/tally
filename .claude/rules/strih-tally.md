@@ -487,3 +487,10 @@ The rules the code keeps:
 - **Sizes (v16 vs v15):** C3 app 1,251,783 of 1,310,720 B (95 %, +2.4 KB); S3 1,128,907 (86 %); ESP8266
   image 446,144 B (+1.9 KB).
 - **Still a bench item:** a light joining the old network with the new one gone (needs the lights on v16).
+- **Build all three boards locally (dev1, ~5 min the first time):** `tally/esp/install-arduino-cli.sh
+  ~/.local/acli`, then `ARDUINO_CLI=~/.local/acli/arduino-cli tally/esp/build-firmware.sh <out>`; later
+  builds add `TALLY_SKIP_SETUP=1` (cores + libs already installed). The "Sketch uses N bytes (P%)" lines
+  are the S3 then the C3 app sizes; the ESP8266 prints its IROM/IRAM table.
+- **Host-test drivers (C/C++ in a pytest string):** never print a call's result and the state it changes
+  in ONE `printf` (`printf("%d n=%d", put(&n), n)`): argument evaluation order is unspecified, so gcc
+  printed the OLD state. Store the result in a variable first, then print.
