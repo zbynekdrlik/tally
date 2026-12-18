@@ -239,6 +239,28 @@ int main(void) {
   st("idle-over-19999", 71999, 0, 0, 0, 2, -2);
   st("idle-over-20000", 72000, 0, 0, 0, 2, -2);
 
+  /* a begin() while linked logs no false link-up (the old association may still read connected) */
+  j = (tally_join){0}; tally_join_begun(&j, 0);
+  st("begun-up", 1000, 0, 1, 0, 2, -2);
+  tally_join_begun(&j, 2000);
+  st("begun-still-up", 2001, 0, 1, 0, 2, -2);
+  st("begun-dropped", 2500, 0, 0, 0, 2, -2);
+  st("begun-new-link", 4000, 0, 1, 0, 2, -2);
+  /* the radio off for a cambox and back on: a new link-up */
+  st("radio-off", 5000, 1, 0, 0, 2, -2);
+  st("radio-on-linked", 9000, 0, 1, 0, 2, -2);
+
+  /* SET-WIFI cancels a join scan in flight; nothing to cancel = no action */
+  j = (tally_join){0}; tally_join_begun(&j, 0);
+  st("cancel-start", 20000, 0, 0, 0, 2, -2);
+  unsigned c1 = tally_join_cancel(&j);
+  printf("cancel-inflight %u scanning=%d\n", c1, j.scanning);
+  unsigned c2 = tally_join_cancel(&j);
+  printf("cancel-none %u scanning=%d\n", c2, j.scanning);
+  tally_join_begun(&j, 21000);
+  st("cancel-after-19999", 40999, 0, 0, 0, 2, -1);
+  st("cancel-after-20000", 41000, 0, 0, 0, 2, -1);
+
   /* millis() rollover */
   j = (tally_join){0}; tally_join_begun(&j, 0xFFFFF000u);
   st("wrap-early", 0x00003000u, 0, 0, 0, 2, -2);
@@ -312,6 +334,24 @@ def test_the_radio_off_cancels_the_scan_and_restarts_the_timer(join_out):
     assert join_out["idle-over-20000"] == f"{FAILED | START} scanning=1"
 
 
+def test_a_begin_while_linked_logs_no_false_link_up_and_a_new_link_does(join_out):
+    assert join_out["begun-up"] == f"{LINKED} scanning=0"
+    assert join_out["begun-still-up"] == "0 scanning=0"     # review: no false "linked on <new ssid>"
+    assert join_out["begun-dropped"] == "0 scanning=0"
+    assert join_out["begun-new-link"] == f"{LINKED} scanning=0"
+    assert join_out["radio-off"] == "0 scanning=0"
+    assert join_out["radio-on-linked"] == f"{LINKED} scanning=0"
+
+
+def test_set_wifi_cancels_a_join_scan_in_flight(join_out):
+    assert join_out["cancel-start"] == f"{FAILED | START} scanning=1"
+    assert join_out["cancel-inflight"] == f"{CANCEL} scanning=0"
+    assert join_out["cancel-none"] == "0 scanning=0"
+    # the stale scan result (-1 = "still running") is never picked: the new network gets its 20 s
+    assert join_out["cancel-after-19999"] == "0 scanning=0"
+    assert join_out["cancel-after-20000"] == f"{FAILED | START} scanning=1"
+
+
 def test_the_join_timer_survives_the_millis_rollover(join_out):
     assert join_out["wrap-early"] == "0 scanning=0"
     assert join_out["wrap-due"] == f"{FAILED | START} scanning=1"
@@ -346,13 +386,15 @@ def test_join_check_carries_out_the_step_in_order():
 def test_roam_and_join_never_scan_at_the_same_time_and_share_the_timer():
     s = _code()
     roam = _fn(s, "void roamCheck(")
-    assert "if (wifi_off || join.scanning || WiFi.status() != WL_CONNECTED" in roam
+    # review: no roam scan while USB is active (an ESP8266 scan cut by the radio-off can stay stuck)
+    assert "if (wifi_off || usbActive(now) || join.scanning || WiFi.status() != WL_CONNECTED" in roam
     assert "tally_join_begun(&join, now);" in _fn(s, "void roamUnpin(")
     assert "tally_join_begun(&join, millis());" in _fn(s, "void wifiStation(")
     sw = _fn(s, "void setWifi(")
     radio_on = sw[sw.index("if (!wifi_off) {"):]
     # review: a SET-WIFI drops a join scan in flight, so its result cannot move the light off the new network
-    assert radio_on.index("if (join.scanning) {") < radio_on.index("WiFi.scanDelete();") < radio_on.index("WiFi.begin(")
+    assert "if (tally_join_cancel(&join) & TALLY_JOIN_CANCEL_SCAN) WiFi.scanDelete();" in radio_on
+    assert radio_on.index("tally_join_cancel(&join)") < radio_on.index("WiFi.begin(")
     assert radio_on.index("WiFi.begin(") < radio_on.index("tally_join_begun(&join, millis());")
 
 

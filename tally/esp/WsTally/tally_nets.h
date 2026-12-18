@@ -110,10 +110,19 @@ typedef struct {
 #define TALLY_JOIN_START_SCAN 8u  // disconnect + async scan
 #define TALLY_JOIN_PICK 16u       // read the scan (scan_n >= 0) or not, free it, pick, join
 
-// a begin() just happened (setup, the radio back on, SET-WIFI, a roam unpin, a join)
+// a begin() just happened (setup, the radio back on, SET-WIFI, a roam unpin, a join): the network gets its
+// own TALLY_JOIN_TRY_MS. `linked` is left to the steps: a begin() while linked drops the link (the step
+// then clears it) and an ESP32 still reporting the old association for a moment logs no false link-up.
 static inline void tally_join_begun(tally_join *j, uint32_t now) {
   j->join_at = now;
-  j->linked = 0;
+}
+
+// the scan in flight is no longer wanted (SET-WIFI gave the light a network): TALLY_JOIN_CANCEL_SCAN
+// when there was one, so its result cannot move the light off that network
+static inline unsigned tally_join_cancel(tally_join *j) {
+  unsigned act = j->scanning ? TALLY_JOIN_CANCEL_SCAN : 0u;
+  j->scanning = 0;
+  return act;
 }
 
 // idle = the radio is off (a cambox drives the light) or no network is stored; hold = do not start a

@@ -701,10 +701,7 @@ void setWifi(const char *arg) {
   // joins it when USB goes silent. A begin() would turn the radio on for the rest of the USB session.
   if (!wifi_off) {
     // tally#9: a join scan in flight would move the light off the network it was just given
-    if (join.scanning) {
-      WiFi.scanDelete();
-      join.scanning = 0;
-    }
+    if (tally_join_cancel(&join) & TALLY_JOIN_CANCEL_SCAN) WiFi.scanDelete();
     WiFi.disconnect();
     WiFi.begin(wifi_ssid, wifi_pass);
     tally_join_begun(&join, millis());
@@ -1031,7 +1028,9 @@ bool onAir() {
 
 void roamCheck(unsigned long now) {
   if (!roam_scanning) {
-    if (wifi_off || join.scanning || WiFi.status() != WL_CONNECTED || !wifi_ssid[0] || onAir()) return;
+    // tally#9: never while USB is active either: the radio goes off 10 s later, and an ESP8266 scan cut by
+    // the radio-off may stay "running" until reboot (no join scan and no roam scan after that)
+    if (wifi_off || usbActive(now) || join.scanning || WiFi.status() != WL_CONNECTED || !wifi_ssid[0] || onAir()) return;
     int rssi = (int)WiFi.RSSI();
     if (rssi == 0 || rssi >= TALLY_ROAM_WEAK_DBM) return;
     if (last_roam_scan != 0 && (unsigned long)(now - last_roam_scan) < roam_wait_ms) return;

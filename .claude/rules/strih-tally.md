@@ -476,12 +476,14 @@ The rules the code keeps:
   (network k of n stored)` once. One network stored = the v15 behaviour. Never with the radio off
   (cambox, `idle`); no NEW scan while USB is active (the radio goes off 10 s later) or a roam scan runs
   (`hold`), and a roam never starts during a join scan. `roamUnpin`, `wifiStation` and `SET-WIFI` restart
-  the 20 s (`tally_join_begun`); `SET-WIFI` with the radio on drops a join scan in flight first.
+  the 20 s (`tally_join_begun`, which leaves `linked` to the steps: an ESP32 still reporting the old
+  association right after `SET-WIFI` logs no false link-up); `SET-WIFI` with the radio on drops a join scan
+  in flight first (`tally_join_cancel`).
   `wifi_ssid`/`wifi_pass` = the network in use (`net_cur`), the roam keeps to it.
 - **ESP8266 scan caveat (core 3.1.2):** `scanDelete()` does not clear `_scanStarted`; a radio switched off
   mid-scan may leave every later async scan "running" until reboot (join then always picks blind after
-  15 s, roam never moves). The join path avoids it by never starting a scan while USB is active; the old
-  roam path had the same exposure before v16.
-- **Sizes (v16 vs v15):** C3 app 1,251,799 of 1,310,720 B (95 %, +2.4 KB); S3 1,128,931 (86 %); ESP8266
-  image 446,160 B (+1.9 KB).
+  15 s, roam never moves). v16 never starts a join OR a roam scan while USB is active (the radio goes
+  off only after 10 s of USB lines, a scan takes a few seconds); before v16 the roam scan had that exposure.
+- **Sizes (v16 vs v15):** C3 app 1,251,783 of 1,310,720 B (95 %, +2.4 KB); S3 1,128,907 (86 %); ESP8266
+  image 446,144 B (+1.9 KB).
 - **Still a bench item:** a light joining the old network with the new one gone (needs the lights on v16).
