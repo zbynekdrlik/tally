@@ -59,8 +59,8 @@ def test_the_link_line_carries_the_chip_temperature_on_the_s3():
 def test_the_version_is_12():
     """v12 (tally#1, tally#2): the heat guard + LINK + roaming came after the v7 heat work."""
     s = SKETCH.read_text()
-    assert "#define FW_VERSION 14" in s
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "14"
+    assert "#define FW_VERSION 15" in s
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "15"
 
 
 def test_a_reset_from_the_usb_host_restarts_once_so_the_leds_start_clean():

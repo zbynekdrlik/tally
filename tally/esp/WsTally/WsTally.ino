@@ -87,7 +87,8 @@
 // v11 (issue 1595): VERSION carries wififp=, the fingerprint of the stored WiFi.
 // v12 (tally#1, tally#2): LINK rssi= temp= to the relay every 10 s, roaming to a stronger AP, the heat guard.
 // v13 (tally#2): the ESP32-C3 ring light, a third board. v14: its button (number, brightness).
-#define FW_VERSION 14
+// v15 (tally#2, owner 18.12.2026): the C3's onboard LED dark, the heartbeat, the button's dots + fill.
+#define FW_VERSION 15
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -201,6 +202,22 @@ uint32_t white = pixels.Color(255, 255, 255);
 uint32_t violet = pixels.Color(255, 0, 250);
 uint32_t pink = pixels.Color(255,190,200);
 uint32_t yellow = pixels.Color(255, 200, 0);
+// v15 (tally#2, from the friend's firmware): the idle dot flashes this for HB_MS on every TALLY-PGM/PVW
+// (the relay resends both every 10 s), so a running light shows it is alive; dimmer than the gray
+uint32_t heartbeat = pixels.Color(138, 54, 0);
+#define HB_MS 40
+unsigned long hb_until = 0;
+
+// SET-LUMINANCE floor: 16 on the rings (v15 button step), 50 on the capped matrix (16 x 24/255 = dark)
+#if LED_MATRIX
+#define LUMI_MIN 50
+#else
+#define LUMI_MIN TALLY_LUMI_MIN
+#endif
+// v15: a brightness change is stored 3 s after the last one (a row of button presses = one flash write)
+#define LUMI_SAVE_MS 3000
+bool lumi_dirty = false;
+unsigned long lumi_changed = 0;
 
 int tally_id = 0;
 // issue 1578 v3: the ESP8266's DIP switches give the id at power-on; a cambox overrides it with
@@ -217,6 +234,7 @@ bool id_from_store = false;
 int blink_steps = 0;
 unsigned long blink_next = 0;
 #define IDENT_SHOW_MS 10000
+#define IDENT_DOTS_MS 3000 // v15: the C3's white dots, after power-on, a new number or a button hold
 
 bool io_status = false;
 bool wifi_status = false;
@@ -228,6 +246,7 @@ int trs = 0;
 
 uint32_t signal_color = black;
 int signal_region = -1;
+int signal_lumi = -1;
 uint32_t tally_color = gray;
 
 //
@@ -262,23 +281,25 @@ bool inRegion(int i, int region) {
 uint8_t heat_cap = BRIGHTNESS_CAP;
 int heat_step = 0;
 
-// SET-LUMINANCE 50..255, scaled to the board's cap (issue 1587: the matrix never runs at 255) and, on the
-// S3, to the heat guard's (tally#2).
+// SET-LUMINANCE LUMI_MIN..255, scaled to the board's cap (issue 1587: the matrix never runs at 255) and,
+// on the S3, to the heat guard's (tally#2).
 uint8_t cappedBrightness(int lumi) {
-  if (lumi < 50) {
-    lumi = 50;
+  if (lumi < LUMI_MIN) {
+    lumi = LUMI_MIN;
   } else if (lumi > 255) {
     lumi = 255;
   }
   return (uint8_t)((lumi * heat_cap) / 255);
 }
 
-void doSignal(uint32_t color, int region = R_ALL){
-  if( color == signal_color && region == signal_region ){
+// lumi < 0 = the light's own luminance; the idle gray passes its floor (tally_gray_luminance)
+void doSignal(uint32_t color, int region = R_ALL, int lumi = -1){
+  if (lumi < 0) lumi = luminance;
+  if( color == signal_color && region == signal_region && lumi == signal_lumi ){
     return;
   }
   // the brightness first: setPixelColor scales by it once (setBrightness on drawn pixels is lossy)
-  pixels.setBrightness(cappedBrightness(luminance));
+  pixels.setBrightness(cappedBrightness(lumi));
   pixels.clear();
   for (int i = 0; i < NUMPIXELS; i++) {
     if (inRegion(i, region)) pixels.setPixelColor(i, color);
@@ -287,7 +308,27 @@ void doSignal(uint32_t color, int region = R_ALL){
   pixels.show();
   signal_color = color; //set last
   signal_region = region;
+  signal_lumi = lumi;
 }
+
+#if defined(BUTTON_PIN)
+// v15 (tally#2): the ring's LEDs by bit (tally_id_dots, the fill), redrawn only on a change; the next
+// doSignal draws again (signal_color = 1, not a real colour)
+uint32_t dots_mask = 0xFFFFFFFFu;
+uint32_t dots_color = 0;
+void drawDots(uint32_t color, uint32_t mask) {
+  if (signal_color == 1 && mask == dots_mask && color == dots_color) return;
+  pixels.setBrightness(cappedBrightness(luminance));
+  pixels.clear();
+  for (int i = 0; i < NUMPIXELS; i++) {
+    if (mask & (1u << i)) pixels.setPixelColor(i, color);
+  }
+  pixels.show();
+  signal_color = 1;
+  dots_mask = mask;
+  dots_color = color;
+}
+#endif
 
 #if LED_MATRIX
 // issue 1587: the tally number on the matrix (tally_matrix.h: one 5x7 digit, two 3x5 digits, a dash
@@ -389,6 +430,9 @@ void startBlink() {
   blink_steps = 1; // the letter + number until blink_next
   blink_next = millis() + IDENT_SHOW_MS;
   ident_phase = -1;
+#elif defined(BUTTON_PIN)
+  blink_steps = 1; // v15: the number as white dots until blink_next
+  blink_next = millis() + IDENT_DOTS_MS;
 #else
   blink_steps = tally_id * 2;
   blink_next = millis();
@@ -730,6 +774,7 @@ void parseMessage( uint8_t * payload ){
         tally_color = gray;
       }
     }else if(cmd.equals("TALLY-PGM") || cmd.equals("TALLY-PVW")){
+    hb_until = millis() + HB_MS;
     String id = message.substring(cmd.length());
     //id = id.substring(0,id.indexOf(' '));
     USE_SERIAL.println(id);
@@ -760,15 +805,15 @@ void parseMessage( uint8_t * payload ){
   }else if(cmd.equals("SET-LUMINANCE")){
     String data = message.substring(cmd.length());
     luminance = data.toInt();
-      if( luminance < 50 ){
-        luminance = 50;
+      if( luminance < LUMI_MIN ){
+        luminance = LUMI_MIN;
       }else if( luminance > 255 ){
         luminance = 255;
       }
       USE_SERIAL.println(luminance);
       signal_color = 1; // redrawn at the new (capped) brightness by the next loop()
-      EEPROM.write(EE_LUMI, luminance);
-      EEPROM.commit();
+      lumi_dirty = true; // stored by saveLuminance() LUMI_SAVE_MS after the last change
+      lumi_changed = millis();
   }
 
 }
@@ -786,6 +831,10 @@ void setup() {
   pinMode(BUTTON_PIN, INPUT_PULLUP);
 #endif
 #if defined(LED_LOW_PIN)
+  // v15 (tally#2, the friend's board_led_off): GPIO7 is the board's own WS2812. Holding the pin low does
+  // not turn off a WS2812 that already latched a colour (an older firmware, or noise at power-on): send
+  // it one black frame first, then hold the pin low (pinMode releases the RMT channel).
+  rgbLedWrite(LED_LOW_PIN, 0, 0, 0);
   pinMode(LED_LOW_PIN, OUTPUT);
   digitalWrite(LED_LOW_PIN, LOW);
 #endif
@@ -1040,6 +1089,9 @@ void sendLink(float temp_c) {
 // tally#2 (v14): a light without a cambox gets its number from its button (tally_button.h). A cambox that
 // drives the light keeps its own number, like SET-ID-OF.
 tally_button button = {};
+// v15: a new brightness is shown in yellow on every LED for LUMI_SHOW_MS
+#define LUMI_SHOW_MS 1500
+unsigned long lumi_show_until = 0;
 void readButton(bool usb_active, unsigned long now) {
   switch (tally_button_step(&button, digitalRead(BUTTON_PIN) == LOW, (uint32_t)now)) {
     case TALLY_BTN_SHOW:
@@ -1058,6 +1110,7 @@ void readButton(bool usb_active, unsigned long now) {
       snprintf(cmd, sizeof cmd, "SET-LUMINANCE %d", tally_button_next_luminance(luminance));
       USE_SERIAL.printf("[button] %s\n", cmd);
       parseMessage((uint8_t *)cmd);
+      lumi_show_until = now + LUMI_SHOW_MS;
       break;
     }
     default:
@@ -1065,6 +1118,15 @@ void readButton(bool usb_active, unsigned long now) {
   }
 }
 #endif
+
+// v15: SET-LUMINANCE goes to flash LUMI_SAVE_MS after the last change
+void saveLuminance(unsigned long now) {
+  if (!lumi_dirty || (unsigned long)(now - lumi_changed) < LUMI_SAVE_MS) return;
+  lumi_dirty = false;
+  EEPROM.write(EE_LUMI, luminance);
+  EEPROM.commit();
+  USE_SERIAL.printf("[lumi] %d stored\n", luminance);
+}
 
 void loop() {
 #if !defined(ESP8266)
@@ -1121,7 +1183,17 @@ void loop() {
     signal_color = 1; // redraw the real state
     USE_SERIAL.printf("[usb] no flash came after UPDATING: back to normal\n");
   }
+  saveLuminance(currentMillis);
   if (updating) return; // violet until the flash resets the chip
+
+#if defined(BUTTON_PIN)
+  // v15 (tally#2): while the button is held the LEDs fill toward the 1 s that shows the number
+  int fill = tally_button_fill(&button, (uint32_t)currentMillis, NUMPIXELS);
+  if (fill > 0) {
+    drawDots(white, (fill >= 32) ? 0xFFFFFFFFu : ((1u << fill) - 1));
+    return;
+  }
+#endif
 
   // issue 1578 v3: the id (power-on, a SET-ID change) is shown before any other state
   if (blink_steps > 0) {
@@ -1129,6 +1201,14 @@ void loop() {
     // issue 1587: the letter + number until the window closes, then the plain tally
     if ((long)(currentMillis - blink_next) < 0) {
       drawIdentity(currentMillis, tally_color == gray ? white : tally_color);
+      return;
+    }
+    blink_steps = 0;
+    signal_color = 1; // not a real colour: the next state is drawn again
+#elif defined(BUTTON_PIN)
+    // v15: the number as white dots (tally_id_dots), then the plain tally
+    if ((long)(currentMillis - blink_next) < 0) {
+      drawDots(white, tally_id_dots(tally_id, NUMPIXELS));
       return;
     }
     blink_steps = 0;
@@ -1144,6 +1224,14 @@ void loop() {
     return;
 #endif
   }
+
+#if defined(BUTTON_PIN)
+  // v15: a brightness chosen with the button, in yellow on every LED
+  if ((long)(currentMillis - lumi_show_until) < 0) {
+    doSignal(yellow);
+    return;
+  }
+#endif
 
   if( !usb_active && (wifi_status == false || io_status == false || atem_status == false) ){
       uint32_t color = black;
@@ -1176,25 +1264,18 @@ void loop() {
 
 
     }else{
-      // Get snapshot of time
-      interval = 0;
-      if( tally_color == gray ){
-        interval = 50;
-      }
-
       if(tally_locked){
         tally_color = yellow;
       }
-       // How much time has passed, accounting for rollover with subtraction!
-       if ((unsigned long)(currentMillis - previousMillis) >= interval) {
-          if( tally_color == gray ){
-            doSignal(tally_color, R_DOT); //o
-          }else if( tally_color == green ){
-            doSignal(tally_color, R_RING); //o
-          }else{
-            doSignal(tally_color); //o
-          }
-          previousMillis = currentMillis;
-       }
+      // v15: the idle dot, never below its floor, with the heartbeat. No redraw throttle (a 40 ms flash
+      // would fall between 50 ms redraws): doSignal draws only a change.
+      if( tally_color == gray ){
+        bool hb = (long)(currentMillis - hb_until) < 0;
+        doSignal(hb ? heartbeat : gray, R_DOT, tally_gray_luminance(luminance));
+      }else if( tally_color == green ){
+        doSignal(tally_color, R_RING); //o
+      }else{
+        doSignal(tally_color); //o
+      }
     }
 }

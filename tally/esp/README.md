@@ -85,7 +85,7 @@ The lights are Wemos D1 mini boards with a CH340 USB serial chip (`/dev/ttyUSB*`
 | `TALLY-PVW <n>` | server -> tally | preview camera n (0 = none) |
 | `TALLY-TRS` | server -> tally | transition in progress: red when the id is program, preview or the previous program |
 | `TALLY-LOCK 1\|0` | any client -> tally | yellow lock on / off |
-| `SET-LUMINANCE <50..255>` | any client -> tally | brightness, stored in EEPROM |
+| `SET-LUMINANCE <16..255>` | any client -> tally | brightness (floor 50 on the matrix), stored in EEPROM 3 s after the last change |
 | `LINK rssi=<dBm> [temp=<C>]` | tally -> server (v12) | every 10 s: the light's WiFi signal and, on the S3, its chip temperature; strih-tally keeps it, never relays it |
 
 Colour after PGM/PVW: red when program == id, else green when preview == id, else gray (one LED).

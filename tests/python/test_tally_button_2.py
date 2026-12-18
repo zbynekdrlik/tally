@@ -68,4 +68,4 @@ def test_the_clock_wrap(prog):
 def test_number_and_brightness_cycles(prog):
     out = run(prog)[1].split()
     assert out[1:20:2] == ["1", "2", "3", "4", "5", "6", "7", "8", "1", "1"]
-    assert out[21:28:2] == ["130", "50", "255", "130"]
+    assert out[21:28:2] == ["128", "48", "16", "255"]

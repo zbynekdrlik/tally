@@ -11,7 +11,7 @@ verify-strih item 42 (scripts/lib/strih-tally.sh).
       - `TALLY-PVW <n>`          preview camera n (0 = none);
       - `TALLY-PGM <n>`          program camera n (0 = none); the firmware keeps the previous one;
       - `TALLY-TRS`              a transition is running;
-      - `TALLY-LOCK 1|0`, `SET-LUMINANCE <50..255>` from another client (Companion).
+      - `TALLY-LOCK 1|0`, `SET-LUMINANCE <16..255>` from another client (Companion).
     A protocol text a client sends goes to every OTHER client, never back to the sender; anything else
     is dropped (logged once per client), and a frame over MAX_FRAME_BYTES closes its sender (the
     firmware copies a whole frame into its small heap). A new client gets the current TALLY-PVW +
