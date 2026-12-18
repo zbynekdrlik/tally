@@ -164,7 +164,7 @@ def test_each_board_has_its_usb_image(tmp_path):
     fw = _fw(tmp_path)
     assert ct.board_image(str(fw), "esp8266") == str(fw / "tally-firmware.bin")
     assert ct.board_image(str(fw), "esp32s3") == str(fw / "tally-firmware-esp32s3.bin")  # the merged one
-    assert ct.board_image(str(fw), "esp32c3") is None
+    assert ct.board_image(str(fw), "esp32c3") is None       # tally#2: an artifact without the C3 image
     (fw / "flasher" / "esp32s3" / "esptool.py").unlink()
     assert ct.board_image(str(fw), "esp32s3") is None        # no esptool that knows the chip
     (fw / "tally-firmware.bin").write_bytes(b"")
@@ -220,7 +220,9 @@ def test_a_silent_s3_on_its_native_usb_gets_the_merged_image_end_to_end(tmp_path
         os.close(master)
         os.close(slave)
         relay.close()
+    # tally#2: a silent 303a light is first asked which chip it is; a ROM that names none = the S3 image
     assert log32.read_text().splitlines() == [
+        "--chip auto --port %s --before default_reset --after no_reset chip_id" % dev,
         "--chip esp32s3 --port %s --baud 230400 --before default_reset --after hard_reset write_flash 0x0 %s"
         % (dev, fw / "tally-firmware-esp32s3.bin")], out
     assert not log8.exists(), out

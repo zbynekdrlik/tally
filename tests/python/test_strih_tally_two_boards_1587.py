@@ -34,7 +34,8 @@ S3 = {"name": "ESP-A1B2C3-6", "ip": "10.0.0.6", "id": 6, "src": "nvs", "fw": 4, 
     (S3, "go"),                                       # stored id, on its WiFi
     (dict(S3, src="none", id=0), "go"),               # never assigned: still a WiFi light
     (dict(S3, src="usb"), "never"),                   # on a cambox: the cambox updates it
-    (dict(S3, board="esp32c3"), "never"),             # a board this firmware has no image for
+    (dict(S3, board="esp32c3"), "go"),                # tally#2: the C3 ring light has its OTA image
+    (dict(S3, board="esp32c6"), "never"),             # a board this firmware has no image for
     (dict(S3, src=None), "never"),
     (dict(S3, fw=5), "never"),                        # current
 ])
@@ -49,7 +50,8 @@ def test_an_s3_on_program_waits_like_any_light():
 
 def test_each_board_has_its_ota_image_and_espota():
     assert d.OTA_IMAGES == {"esp8266": ("tally-firmware.bin", "flasher"),
-                            "esp32s3": ("tally-firmware-esp32s3-ota.bin", "flasher/esp32s3")}
+                            "esp32s3": ("tally-firmware-esp32s3-ota.bin", "flasher/esp32s3"),
+                            "esp32c3": ("tally-firmware-esp32c3-ota.bin", "flasher/esp32s3")}
 
 
 # ---- the service ----------------------------------------------------------------------------------
