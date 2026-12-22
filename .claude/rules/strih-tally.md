@@ -334,8 +334,9 @@ The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `S
   `journalctl -u cambox-tally | grep 'light WiFi'` on each cambox shows which lights carry the new WiFi.
   The fingerprint's VALUE never goes into the journal (`wififp=(hidden)`): it is a fast 32-bit check of
   the password.
-- **SNV's AP still took the OLD password on 22.12.2026** while the camboxes got the new one at 00:04: a light
-  before v16 on their USB lost its WiFi fallback that moment.
+- **A wrong credential on a cambox takes a light's WiFi away** (SNV, 22.12.2026: an install put the OLD
+  password back at 00:04, the AP runs the NEW one): a light before v16 on that USB lost its WiFi fallback,
+  a v16 one joined its other stored network. `wifi=4` right after USB goes silent = check the credential first.
 - **The credential is read at service start:** a changed `tally-wifi.conf` moves the lights only after
   `cambox-tally` restarts (the deploy restarts it).
 - **Before v16 a light stored ONE WiFi, so the order was the opposite of the shading boards** (v16 keeps
