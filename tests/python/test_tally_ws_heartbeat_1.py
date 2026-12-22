@@ -5,14 +5,21 @@ and the light dropped off the relay 11 times in 90 minutes with its WiFi still l
 heartbeat (8 s) still cut once in four 11 s stalls of the light's packets: the pong was 26 s old, but the
 relay's last tally frame only 8.8 s, so the light showed the right colour. Any word from the relay counts.
 """
+import asyncio
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from websockets.asyncio.client import connect
 
-ESP = Path(__file__).resolve().parents[2] / "tally/esp/WsTally"
+REPO = Path(__file__).resolve().parents[2]
+ESP = REPO / "tally/esp/WsTally"
+sys.path.insert(0, str(REPO / "scripts"))
+import strih_tally  # noqa: E402
+
 DRIVER = r"""
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,3 +93,31 @@ def test_the_disconnect_line_says_how_long_the_relay_was_silent():
     assert "last_frame_ms = millis()" in _case("TEXT")
     connected = _case("CONNECTED")  # the ages count from this connection, not from an older one
     assert "last_pong_ms = " in connected and "last_frame_ms = " in connected
+
+
+def test_a_failed_connection_try_is_not_logged_as_a_lost_relay():
+    """The library fires DISCONNECTED for a failed handshake too; the ages then belong to an older connection."""
+    case = _case("DISCONNECTED")
+    lost, failed = re.search(r"if \(io_status\) \{(.*?)\} else \{(.*?)\}", case, re.S).groups()
+    assert "Disconnected!" in lost and "pong_age=" in lost
+    assert "_age=" not in failed and "Disconnected!" not in failed
+
+
+def test_the_relay_waits_longer_for_a_light_than_the_light_waits_for_it():
+    """The relay's own keepalive must not cut a stalled light before the light's 30 s rule applies."""
+    silent_ms = int(re.search(r"#define TALLY_RELAY_SILENT_MS (\d+)", (ESP / "tally_roam.h").read_text()).group(1))
+
+    async def go():
+        t = strih_tally.Tally("ws://127.0.0.1:9", retry_s=0.1)
+        srv = await t.start_server("127.0.0.1", 0)
+        async with connect(f"ws://127.0.0.1:{srv.sockets[0].getsockname()[1]}/") as light:
+            await light.send("JOIN ESP-D40592-3 id=3 src=nvs fw=18 board=esp32s3 letter=B")
+            for _ in range(50):
+                if t.joined:
+                    break
+                await asyncio.sleep(0.02)
+            conn, = t.joined
+            assert conn.ping_interval  # a light without power must still be noticed
+            assert silent_ms / 1000 < conn.ping_timeout <= 60
+        await t.close()
+    asyncio.run(go())
