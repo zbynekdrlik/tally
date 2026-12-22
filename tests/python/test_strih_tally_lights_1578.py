@@ -209,3 +209,103 @@ def test_no_ota_before_the_tally_state_is_known(tmp_path, monkeypatch):
     assert t.state is None
     asyncio.run(t.ota_round(50.0))
     assert _ota_log(tmp_path) == [] and t.ota_tried == {}
+
+
+# ---- tally#2 (20.12.2026): an OTA is done when the light joins with the new firmware, not on espota rc 0 -----
+
+
+def _ota_lines(caplog):
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("OTA ")]
+
+
+async def _join(t, text, ip="10.0.0.9"):
+    """One light's connection through the real relay handler: it sends `text` and leaves."""
+    class Conn:
+        remote_address = (ip, 1)
+
+        async def send(self, _text):
+            pass
+
+        async def close(self):
+            pass
+
+        async def __aiter__(self):
+            yield text
+    await t.handler(Conn())
+
+
+def test_espota_rc_0_alone_is_not_a_done_ota(tmp_path, monkeypatch, caplog):
+    """Light C, 20.12.2026: espota ended with rc 0, the light never took the image."""
+    caplog.set_level(logging.INFO, logger="strih-tally")
+    t = _tally(tmp_path, monkeypatch)
+    t.state = (1, 2)
+
+    async def go():
+        await t.ota_round(50.0)
+        assert not [m for m in _ota_lines(caplog) if " done" in m]
+        await _join(t, "JOIN ESP-1-5 id=5 src=dip fw=3")      # back, still on the old firmware
+        t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S - 5)
+        assert not [m for m in _ota_lines(caplog) if "FAILED" in m]
+        t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
+        t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 9)
+    asyncio.run(go())
+    assert not [m for m in _ota_lines(caplog) if " done" in m]
+    failed = [m for m in _ota_lines(caplog) if "FAILED" in m]
+    assert len(failed) == 1 and "ESP-1-5 10.0.0.9" in failed[0] and "v4" in failed[0]
+
+
+def test_an_ota_is_done_when_the_light_joins_with_the_new_firmware(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="strih-tally")
+    t = _tally(tmp_path, monkeypatch)
+    t.state = (1, 2)
+
+    async def go():
+        await t.ota_round(50.0)
+        await _join(t, "JOIN ESP-2-6 id=6 src=dip fw=4", ip="10.0.0.10")   # another light
+        assert not [m for m in _ota_lines(caplog) if " done" in m]
+        await _join(t, "JOIN ESP-1-5 id=5 src=dip fw=4")
+        t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
+    asyncio.run(go())
+    done = [m for m in _ota_lines(caplog) if " done" in m]
+    assert len(done) == 1 and "ESP-1-5 10.0.0.9" in done[0] and "v4" in done[0]
+    assert not [m for m in _ota_lines(caplog) if "FAILED" in m]
+
+
+def test_a_light_that_joins_before_espota_returns_is_done(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="strih-tally")
+    t = _tally(tmp_path, monkeypatch)
+    started = tmp_path / "started"
+    (tmp_path / "fw/flasher/espota.py").write_text(
+        "import time\ndef serve(*a, **k):\n    open(%r, 'w').close()\n    time.sleep(1)\n    return 0\n" % str(started))
+    t.state = (1, 2)
+
+    async def go():
+        push = asyncio.create_task(t.ota_round(50.0))
+        for _ in range(200):
+            if started.exists():
+                break
+            await asyncio.sleep(0.02)
+        await _join(t, "JOIN ESP-1-5 id=5 src=dip fw=4")
+        await push
+        t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
+    asyncio.run(go())
+    assert len([m for m in _ota_lines(caplog) if " done" in m]) == 1
+    assert not [m for m in _ota_lines(caplog) if "FAILED" in m]
+
+
+def test_a_failed_push_and_an_off_leave_no_open_wait(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="strih-tally")
+    t = _tally(tmp_path, monkeypatch, result="FAIL")
+    t.state = (1, 2)
+    asyncio.run(t.ota_round(50.0))
+    t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
+    assert len([m for m in _ota_lines(caplog) if "FAILED" in m]) == 1   # espota's own failure, said once
+
+    monkeypatch.setenv("FAKE_OTA_RESULT", "OK")
+
+    async def go():
+        await t.ota_round(50.0 + 3601)
+        await t.set_on(False)
+    asyncio.run(go())
+    t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
+    assert len([m for m in _ota_lines(caplog) if "FAILED" in m]) == 1
