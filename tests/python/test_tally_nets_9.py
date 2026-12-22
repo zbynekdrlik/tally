@@ -265,6 +265,12 @@ int main(void) {
   j = (tally_join){0}; tally_join_begun(&j, 0xFFFFF000u);
   st("wrap-early", 0x00003000u, 0, 0, 0, 2, -2);
   st("wrap-due", 0xFFFFF000u + 20000u, 0, 0, 0, 2, -2);
+
+  /* loop() took `now` before wifiStation() stored a millis() a few ms later: not due, then 20 s as ever */
+  j = (tally_join){0}; tally_join_begun(&j, 50007);
+  st("later-same-pass", 50000, 0, 0, 0, 2, -2);
+  st("later-19999", 70006, 0, 0, 0, 2, -2);
+  st("later-20000", 70007, 0, 0, 0, 2, -2);
   printf("acts %u %u %u %u %u\n", TALLY_JOIN_CANCEL_SCAN, TALLY_JOIN_LINKED, TALLY_JOIN_FAILED,
          TALLY_JOIN_START_SCAN, TALLY_JOIN_PICK);
   return 0;
@@ -357,6 +363,13 @@ def test_the_join_timer_survives_the_millis_rollover(join_out):
     assert join_out["wrap-due"] == f"{FAILED | START} scanning=1"
 
 
+def test_a_begin_later_than_the_loops_now_is_not_a_failed_try(join_out):
+    """Light C, 22.12.2026: USB silent -> radio on -> "no link 20 s" in the same second."""
+    assert join_out["later-same-pass"] == "0 scanning=0"
+    assert join_out["later-19999"] == "0 scanning=0"
+    assert join_out["later-20000"] == f"{FAILED | START} scanning=1"
+
+
 def test_join_check_carries_out_the_step_in_order():
     s = _code()
     jc = _fn(s, "void joinCheck(")
@@ -406,7 +419,7 @@ def test_no_password_in_the_join_logs():
             assert "pass" not in call, (sig, call)
 
 
-def test_the_version_is_16_and_the_build_ships_the_header():
-    assert re.search(r"#define FW_VERSION (\d+)", _code()).group(1) == "16"
-    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "16"
+def test_the_version_is_17_and_the_build_ships_the_header():
+    assert re.search(r"#define FW_VERSION (\d+)", _code()).group(1) == "17"
+    assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "17"
     assert '"$here/WsTally/tally_nets.h"' in (REPO / "tally/esp/build-firmware.sh").read_text()

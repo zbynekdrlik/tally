@@ -123,6 +123,9 @@ NDI_INPUT_KIND = "ndi_source"
 FIRMWARE_DIR = "/usr/local/lib/camera-box/tally"
 OTA_CHECK_S = 5.0
 OTA_TIMEOUT_S = 150.0
+# tally#2: espota's rc 0 only says the image was sent. The light's JOIN with the new firmware within this
+# long after it is the proof: the reboot (~10 s) plus a few 20 s WiFi join tries.
+OTA_CONFIRM_S = 120.0
 OTA_HOST_PORT = 9241   # espota's fixed TCP port the light connects back to (one OTA at a time)
 # The OTA child: espota.serve from the board's flasher dir, the password read from stdin. The esp32
 # core's espota (issue 1587) takes md5_target before the file (False = its SHA-256 authentication),
@@ -343,6 +346,7 @@ class Tally:
         self.lights = {}       # conn -> {"name", "ip", "id", "src", "fw"} (issue 1578 v3)
         self.dups = {}
         self.ota_tried = {}    # light ip -> monotonic time of its last OTA attempt
+        self.ota_pending = {}  # light ip -> {"name", "target", "until", "tail"}: pushed, not yet back (tally#2)
         self._ota_said = {}    # light ip -> the last verdict logged (one line per change)
         self.resend_s = resend_s
         self.obs_loss_s = obs_loss_s
@@ -482,6 +486,7 @@ class Tally:
                             self.lights[conn]["board"] = fields["board"]
                         if "letter" in fields:  # v5 (issue 1587): the light's own letter
                             self.lights[conn]["letter"] = fields["letter"]
+                        self._ota_confirm(name, peer, fields.get("fw"))
                     self._check_duplicates()
                     driver = decision.driver_of(fields)
                     if driver and not decision.is_bridge(name) and self.drivers.get(fields["letter"]) != driver:
@@ -694,6 +699,7 @@ class Tally:
     async def ota_loop(self):
         while True:
             await asyncio.sleep(OTA_CHECK_S)
+            self.ota_expire(time.monotonic())
             await self.ota_round(time.monotonic())
 
     async def ota_round(self, now):
@@ -721,9 +727,45 @@ class Tally:
                 await self.ota_push(lt, image[0], target, image[1])
                 return
 
+    def _ota_confirm(self, name, ip, fw):
+        """A light joined: its open OTA is done when it reports the pushed firmware."""
+        push = self.ota_pending.get(ip)
+        if push and fw is not None and fw >= push["target"]:
+            del self.ota_pending[ip]
+            LOG.info("OTA %s %s done: it joined with v%d", name, ip, fw)
+
+    def _ota_back(self, ip, push, espota):
+        """Whether the light already joined with the pushed firmware while espota still ran: then its lost
+        last answer is no failure."""
+        if self.ota_pending.get(ip) is push:
+            return False
+        LOG.info("OTA %s %s: %s, but the light is already back with v%s", push["name"], ip, espota, push["target"])
+        return True
+
+    def ota_expire(self, now):
+        """A pushed light that did not join with the new firmware in time did not take it."""
+        for ip, push in list(self.ota_pending.items()):
+            if push["until"] is not None and now > push["until"]:
+                del self.ota_pending[ip]
+                LOG.warning("OTA %s %s FAILED: espota sent v%s, but the light did not join with it within %.0f s "
+                            "(espota: %s); next try after an hour", push["name"], ip, push["target"],
+                            OTA_CONFIRM_S, push["tail"])
+
     async def ota_push(self, light, binp, target, flasher):
         """espota.serve (the board's, from `flasher`) in a child, bounded by OTA_TIMEOUT_S; the password
-        on its stdin."""
+        on its stdin. True = sent; whether the light took it, its next JOIN says (_ota_confirm)."""
+        # registered before espota runs: the light can be back before a slow espota returns
+        push = {"name": light["name"], "target": target, "until": None, "tail": ""}
+        self.ota_pending[light["ip"]] = push
+        sent = False
+        try:
+            sent = await self._ota_send(light, binp, target, flasher, push)
+        finally:
+            if not sent:
+                self.ota_pending.pop(light["ip"], None)
+        return sent
+
+    async def _ota_send(self, light, binp, target, flasher, push):
         LOG.warning("OTA %s %s: pushing v%s %s (the light shows violet; it reboots when done)", light["name"],
                     light["ip"], target, os.path.basename(binp))
         proc = await asyncio.create_subprocess_exec(
@@ -735,6 +777,8 @@ class Tally:
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
+            if self._ota_back(light["ip"], push, "no result from espota (killed)"):
+                return True
             LOG.warning("OTA %s %s FAILED: no result after %.0f s (killed); next try after an hour",
                         light["name"], light["ip"], OTA_TIMEOUT_S)
             return False
@@ -748,7 +792,12 @@ class Tally:
             raise
         tail = " | ".join(ln for ln in out.decode("utf-8", "replace").splitlines()[-3:] if ln.strip())
         if proc.returncode == 0:
-            LOG.info("OTA %s %s done: %s", light["name"], light["ip"], tail)
+            push.update(until=time.monotonic() + OTA_CONFIRM_S, tail=tail)
+            if self.ota_pending.get(light["ip"]) is push:   # else it is back already
+                LOG.info("OTA %s %s sent (%s): waiting for its JOIN with v%s", light["name"], light["ip"], tail,
+                         target)
+            return True
+        if self._ota_back(light["ip"], push, f"espota rc={proc.returncode}: {tail}"):
             return True
         LOG.warning("OTA %s %s FAILED rc=%d: %s; next try after an hour", light["name"], light["ip"],
                     proc.returncode, tail)
@@ -842,6 +891,10 @@ class Tally:
         for conn in list(self.clients):
             self._forget(conn)
         self._check_duplicates()
+        for ip, push in self.ota_pending.items():
+            LOG.warning("OTA %s %s unconfirmed: switched off before its JOIN with v%s", push["name"], ip,
+                        push["target"])
+        self.ota_pending.clear()
         self.state = None
         self.obs_connected = False
         self.in_transition = False
