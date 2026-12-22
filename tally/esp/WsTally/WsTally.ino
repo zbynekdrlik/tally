@@ -767,8 +767,12 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
       USE_SERIAL.printf("[WSc] Error!!!\n");
       break;
 		case WStype_DISCONNECTED:
-			USE_SERIAL.printf("[WSc] Disconnected! t=%lus rssi=%d pong_age=%lums frame_age=%lums\n", millis() / 1000,
-                        (int)WiFi.RSSI(), millis() - last_pong_ms, millis() - last_frame_ms);
+      if (io_status) {
+        USE_SERIAL.printf("[WSc] Disconnected! t=%lus rssi=%d pong_age=%lums frame_age=%lums\n", millis() / 1000,
+                          (int)WiFi.RSSI(), millis() - last_pong_ms, millis() - last_frame_ms);
+      } else { // the library's event for a try that never became a connection
+        USE_SERIAL.printf("[WSc] connection try failed t=%lus rssi=%d\n", millis() / 1000, (int)WiFi.RSSI());
+      }
       io_status = false;
 			break;
 		case WStype_CONNECTED: {

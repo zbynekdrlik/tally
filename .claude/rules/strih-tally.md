@@ -146,7 +146,8 @@ optional argument separated by one space.
   hot loop (a per-loop UART print blocks and starves the WebSocket).
 - Logs on the USB port (UART0, 115200): `[link]` every 10 s, connect/disconnect with RSSI, pongs.
 - **v18 (tally#1): only 30 s without ANY word from the relay (pong or frame) cuts the connection** (`tally_relay_silent`);
-  the library's own cut on late pongs is off. The rig WiFi stalls for seconds (3.7 s ping, 22.12.2026) and TCP's
+  the library's own cut on late pongs is off. The relay's keepalive waits 40 s for a light's pong
+  (`LIGHT_PONG_S`, must stay above the light's 30 s). The rig WiFi stalls for seconds (3.7 s ping, 22.12.2026) and TCP's
   retransmit backoff stretches that: a pong was 26 s old while frames still arrived. In `[WSc] Disconnected!`,
   `pong_age` + `frame_age` both ~30 s = the light gave up; else the relay or the WiFi ended it. Bench: DROP one
   light's tcp/9240 on the strih for 11 s. `/api/status` read once a minute misses most drops; count `LEAVE` lines.

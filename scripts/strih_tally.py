@@ -117,6 +117,10 @@ MAX_FRAME_BYTES = 256
 JOIN_NAME_MAX = 64
 REQUEST_TIMEOUT_S = 10.0
 SEND_TIMEOUT_S = 2.0
+# tally#1: the keepalive to a light. A light on a stalling WiFi waits 30 s for the relay (firmware v18,
+# TALLY_RELAY_SILENT_MS); the websockets default of 20 s for its pong would cut it here before that.
+LIGHT_PING_S = 20.0
+LIGHT_PONG_S = 40.0
 # WS keepalive to OBS: a hung OBS (TCP open, nothing answering) is dropped within ~10 s.
 OBS_PING_S = 5.0
 NDI_INPUT_KIND = "ndi_source"
@@ -834,7 +838,8 @@ class Tally:
     async def _start(self):
         host, port = self._listen
         self._server = await serve(self.handler, host, port, process_request=self.process_request,
-                                   max_size=MAX_FRAME_BYTES)
+                                   max_size=MAX_FRAME_BYTES, ping_interval=LIGHT_PING_S,
+                                   ping_timeout=LIGHT_PONG_S)
         self._listen = (host, self._server.sockets[0].getsockname()[1])  # port 0 (tests): the same one after an off
         self._tasks = [asyncio.create_task(c) for c in (self.obs_loop(), self.resend_loop(), self.fallback_loop(),
                                                         self.ota_loop())]
