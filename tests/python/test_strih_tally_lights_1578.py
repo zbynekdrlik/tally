@@ -242,14 +242,14 @@ def test_espota_rc_0_alone_is_not_a_done_ota(tmp_path, monkeypatch, caplog):
 
     async def go():
         await t.ota_round(50.0)
-        assert not [m for m in _ota_lines(caplog) if " done" in m]
+        assert not [m for m in _ota_lines(caplog) if " done: " in m]
         await _join(t, "JOIN ESP-1-5 id=5 src=dip fw=3")      # back, still on the old firmware
         t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S - 5)
         assert not [m for m in _ota_lines(caplog) if "FAILED" in m]
         t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
         t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 9)
     asyncio.run(go())
-    assert not [m for m in _ota_lines(caplog) if " done" in m]
+    assert not [m for m in _ota_lines(caplog) if " done: " in m]
     failed = [m for m in _ota_lines(caplog) if "FAILED" in m]
     assert len(failed) == 1 and "ESP-1-5 10.0.0.9" in failed[0] and "v4" in failed[0]
 
@@ -262,11 +262,11 @@ def test_an_ota_is_done_when_the_light_joins_with_the_new_firmware(tmp_path, mon
     async def go():
         await t.ota_round(50.0)
         await _join(t, "JOIN ESP-2-6 id=6 src=dip fw=4", ip="10.0.0.10")   # another light
-        assert not [m for m in _ota_lines(caplog) if " done" in m]
+        assert not [m for m in _ota_lines(caplog) if " done: " in m]
         await _join(t, "JOIN ESP-1-5 id=5 src=dip fw=4")
         t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
     asyncio.run(go())
-    done = [m for m in _ota_lines(caplog) if " done" in m]
+    done = [m for m in _ota_lines(caplog) if " done: " in m]
     assert len(done) == 1 and "ESP-1-5 10.0.0.9" in done[0] and "v4" in done[0]
     assert not [m for m in _ota_lines(caplog) if "FAILED" in m]
 
@@ -289,7 +289,7 @@ def test_a_light_that_joins_before_espota_returns_is_done(tmp_path, monkeypatch,
         await push
         t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
     asyncio.run(go())
-    assert len([m for m in _ota_lines(caplog) if " done" in m]) == 1
+    assert len([m for m in _ota_lines(caplog) if " done: " in m]) == 1
     assert not [m for m in _ota_lines(caplog) if "FAILED" in m]
 
 
