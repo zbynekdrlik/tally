@@ -299,7 +299,8 @@ the code keeps:
 - **Never lower the S3 CPU clock.** The 64-pixel stream is 1536 RMT symbols in 48-symbol blocks,
   refilled by interrupt; at 80 MHz with the WiFi on the refill came late and the matrix showed
   scrambled glyphs at full brightness (v7 -> v8). Heat is cut by the 24/255 LED cap, the 2 ms yield per
-  loop pass and the radio off on a cambox; `temp=` on the S3 link line measures it (~45-55 C chip).
+  loop pass and the radio off on a cambox; `temp=` on the S3 link line measures it
+  (22.12.2026, full red: 47 C on USB with the radio off, 66 C steady after 2 h on WiFi; guard from 70 C).
 - **esptool's reset after a flash is a USB chip reset** (`rst:0x15 USB_UART_CHIP_RESET`), not a power-on;
   v9 does one `esp_restart()` on `ESP_RST_USB` / `ESP_RST_JTAG` so the LEDs start clean.
 - **A cambox flash writes the merged image, which clears the S3's NVS**: WiFi / OTA / id come back from
