@@ -734,6 +734,14 @@ class Tally:
             del self.ota_pending[ip]
             LOG.info("OTA %s %s done: it joined with v%d", name, ip, fw)
 
+    def _ota_back(self, ip, push, espota):
+        """Whether the light already joined with the pushed firmware while espota still ran: then its lost
+        last answer is no failure."""
+        if self.ota_pending.get(ip) is push:
+            return False
+        LOG.info("OTA %s %s: %s, but the light is already back with v%s", push["name"], ip, espota, push["target"])
+        return True
+
     def ota_expire(self, now):
         """A pushed light that did not join with the new firmware in time did not take it."""
         for ip, push in list(self.ota_pending.items()):
@@ -769,6 +777,8 @@ class Tally:
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
+            if self._ota_back(light["ip"], push, "no result from espota (killed)"):
+                return True
             LOG.warning("OTA %s %s FAILED: no result after %.0f s (killed); next try after an hour",
                         light["name"], light["ip"], OTA_TIMEOUT_S)
             return False
@@ -786,6 +796,8 @@ class Tally:
             if self.ota_pending.get(light["ip"]) is push:   # else it is back already
                 LOG.info("OTA %s %s sent (%s): waiting for its JOIN with v%s", light["name"], light["ip"], tail,
                          target)
+            return True
+        if self._ota_back(light["ip"], push, f"espota rc={proc.returncode}: {tail}"):
             return True
         LOG.warning("OTA %s %s FAILED rc=%d: %s; next try after an hour", light["name"], light["ip"],
                     proc.returncode, tail)
@@ -879,6 +891,9 @@ class Tally:
         for conn in list(self.clients):
             self._forget(conn)
         self._check_duplicates()
+        for ip, push in self.ota_pending.items():
+            LOG.warning("OTA %s %s unconfirmed: switched off before its JOIN with v%s", push["name"], ip,
+                        push["target"])
         self.ota_pending.clear()
         self.state = None
         self.obs_connected = False
