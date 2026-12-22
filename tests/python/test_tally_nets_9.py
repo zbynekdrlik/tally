@@ -419,7 +419,7 @@ def test_no_password_in_the_join_logs():
             assert "pass" not in call, (sig, call)
 
 
-def test_the_version_is_16_and_the_build_ships_the_header():
+def test_the_version_is_17_and_the_build_ships_the_header():
     assert re.search(r"#define FW_VERSION (\d+)", _code()).group(1) == "17"
     assert (REPO / "tally/esp/FIRMWARE_VERSION").read_text().strip() == "17"
     assert '"$here/WsTally/tally_nets.h"' in (REPO / "tally/esp/build-firmware.sh").read_text()

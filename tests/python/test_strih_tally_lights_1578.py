@@ -298,6 +298,7 @@ def test_a_failed_push_and_an_off_leave_no_open_wait(tmp_path, monkeypatch, capl
     t = _tally(tmp_path, monkeypatch, result="FAIL")
     t.state = (1, 2)
     asyncio.run(t.ota_round(50.0))
+    assert t.ota_pending == {}
     t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
     assert len([m for m in _ota_lines(caplog) if "FAILED" in m]) == 1   # espota's own failure, said once
 
@@ -309,3 +310,41 @@ def test_a_failed_push_and_an_off_leave_no_open_wait(tmp_path, monkeypatch, capl
     asyncio.run(go())
     t.ota_expire(time.monotonic() + strih_tally.OTA_CONFIRM_S + 1)
     assert len([m for m in _ota_lines(caplog) if "FAILED" in m]) == 1
+
+
+@pytest.mark.parametrize("end", ["return 1", "time.sleep(60)"])
+def test_a_confirmed_light_is_never_reported_failed(tmp_path, monkeypatch, caplog, end):
+    """Review 22.12.2026: the light took the image, espota lost its last answer (rc 1 or a hang)."""
+    caplog.set_level(logging.INFO, logger="strih-tally")
+    monkeypatch.setattr(strih_tally, "OTA_TIMEOUT_S", 2.0)
+    t = _tally(tmp_path, monkeypatch)
+    started = tmp_path / "started"
+    (tmp_path / "fw/flasher/espota.py").write_text(
+        "import time\ndef serve(*a, **k):\n    open(%r, 'w').close()\n    time.sleep(1)\n    %s\n" % (str(started), end))
+    t.state = (1, 2)
+
+    async def go():
+        push = asyncio.create_task(t.ota_round(50.0))
+        for _ in range(200):
+            if started.exists():
+                break
+            await asyncio.sleep(0.02)
+        await _join(t, "JOIN ESP-1-5 id=5 src=dip fw=4")
+        await push
+    asyncio.run(go())
+    assert len([m for m in _ota_lines(caplog) if " done: " in m]) == 1
+    assert not [m for m in _ota_lines(caplog) if "FAILED" in m]
+    assert t.ota_pending == {}
+
+
+def test_an_off_says_that_an_ota_stays_unconfirmed(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="strih-tally")
+    t = _tally(tmp_path, monkeypatch)
+    t.state = (1, 2)
+
+    async def go():
+        await t.ota_round(50.0)
+        await t.set_on(False)
+    asyncio.run(go())
+    assert t.ota_pending == {}
+    assert [m for m in _ota_lines(caplog) if "unconfirmed" in m and "ESP-1-5 10.0.0.9" in m]
