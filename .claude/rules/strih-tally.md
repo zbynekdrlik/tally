@@ -218,6 +218,8 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
   esptool; over WiFi the firmware's own OTA handler blinks violet with the progress.
 - **Once per hour per light**, never a tight retry: `FLASH_FAIL_HOLD_S` (cambox, per tty) /
   `OTA_EVERY_S` (strih, per light IP). A silent light after a flash counts as failed.
+- **espota rc 0 = sent, not taken** (light C, 20.12.2026: rc 0, still v11). The strih logs `OTA ... done`
+  only on the light's JOIN with the new firmware, `FAILED` without one in `OTA_CONFIRM_S` (120 s).
 - **Secrets:** `/etc/camera-box/tally-wifi.conf` (root 0600, `tally_fw_conf_write`, env only, never argv)
   is read by both units through `LoadCredential=tally-wifi:` (the file always exists: a missing source
   fails the unit). The strih service hands the OTA password to espota on STDIN (`OTA_RUNNER`), never
@@ -332,6 +334,8 @@ The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `S
   `journalctl -u cambox-tally | grep 'light WiFi'` on each cambox shows which lights carry the new WiFi.
   The fingerprint's VALUE never goes into the journal (`wififp=(hidden)`): it is a fast 32-bit check of
   the password.
+- **SNV's AP still took the OLD password on 22.12.2026** while the camboxes got the new one at 00:04: a light
+  before v16 on their USB lost its WiFi fallback that moment.
 - **The credential is read at service start:** a changed `tally-wifi.conf` moves the lights only after
   `cambox-tally` restarts (the deploy restarts it).
 - **Before v16 a light stored ONE WiFi, so the order was the opposite of the shading boards** (v16 keeps
@@ -486,7 +490,11 @@ The rules the code keeps:
   off only after 10 s of USB lines, a scan takes a few seconds); before v16 the roam scan had that exposure.
 - **Sizes (v16 vs v15):** C3 app 1,251,783 of 1,310,720 B (95 %, +2.4 KB); S3 1,128,907 (86 %); ESP8266
   image 446,144 B (+1.9 KB).
-- **Still a bench item:** a light joining the old network with the new one gone (needs the lights on v16).
+- **Proven live 22.12.2026 (light C, SNV):** the front network's password was refused (`wifi=4`), the light
+  joined the other stored one by itself.
+- **v17: `tally_join_step` compares the elapsed time SIGNED.** `loop()` takes `now` at its start; a
+  `begin()` later in that pass stores a later `millis()`, which v16 read as a try 2^32 ms old: the working
+  network counted as failed each time USB went silent. Any timer started inside the pass has this trap.
 - **Build all three boards locally (dev1, ~5 min the first time):** `tally/esp/install-arduino-cli.sh
   ~/.local/acli`, then `ARDUINO_CLI=~/.local/acli/arduino-cli tally/esp/build-firmware.sh <out>`; later
   builds add `TALLY_SKIP_SETUP=1` (cores + libs already installed). The "Sketch uses N bytes (P%)" lines

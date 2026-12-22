@@ -37,7 +37,7 @@ def test_fw_version_matches_the_version_file():
     # v13 (tally#2): the ESP32-C3 ring light; v14: its button sets the number and the brightness
     # v15 (tally#2): the C3's onboard LED dark, the heartbeat, the button's dots + fill + yellow preview
     # v16 (tally#9): several stored WiFi networks, a failed join falls back to another one
-    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "16"
+    assert re.search(r"#define FW_VERSION (\d+)", s).group(1) == v == "17"
 
 
 def test_v2_eeprom_layout_is_kept_and_ota_extends_after_byte_99():

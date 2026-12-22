@@ -152,7 +152,9 @@ static inline unsigned tally_join_step(tally_join *j, uint32_t now, int idle, in
     j->scanning = 0;
     return TALLY_JOIN_PICK;
   }
-  if ((uint32_t)(now - j->join_at) < TALLY_JOIN_TRY_MS) return 0;
+  // signed: loop() takes `now` at its start, a begin() later in that pass stores a slightly LATER millis()
+  // (v16 read that as 2^32 ms without a link: a failed try the moment USB went silent)
+  if ((int32_t)(now - j->join_at) < (int32_t)TALLY_JOIN_TRY_MS) return 0;
   if (nets_n < 2) {
     j->join_at = now;
     return 0;

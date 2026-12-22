@@ -91,7 +91,8 @@
 // v13 (tally#2): the ESP32-C3 ring light, a third board. v14: its button (number, brightness).
 // v15 (tally#2, owner 18.12.2026): the C3's onboard LED dark, the heartbeat, the button's dots + fill.
 // v16 (tally#9): up to TALLY_NETS_MAX stored WiFi networks; a failed join falls back to another one.
-#define FW_VERSION 16
+// v17 (tally#9): the working network is no longer counted as failed the moment USB goes silent.
+#define FW_VERSION 17
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,

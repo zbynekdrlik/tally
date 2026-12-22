@@ -783,7 +783,9 @@ class Tally:
         tail = " | ".join(ln for ln in out.decode("utf-8", "replace").splitlines()[-3:] if ln.strip())
         if proc.returncode == 0:
             push.update(until=time.monotonic() + OTA_CONFIRM_S, tail=tail)
-            LOG.info("OTA %s %s sent (%s): waiting for its JOIN with v%s", light["name"], light["ip"], tail, target)
+            if self.ota_pending.get(light["ip"]) is push:   # else it is back already
+                LOG.info("OTA %s %s sent (%s): waiting for its JOIN with v%s", light["name"], light["ip"], tail,
+                         target)
             return True
         LOG.warning("OTA %s %s FAILED rc=%d: %s; next try after an hour", light["name"], light["ip"],
                     proc.returncode, tail)
