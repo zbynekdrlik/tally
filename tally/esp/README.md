@@ -41,7 +41,7 @@ also runs the ESP32-S3 8x8 matrix lights (see "Two boards" below).
   light sits on.
 - The firmware connects to `tally.lan:9240` (issue 1578; both venue routers resolve it to the venue's
   strih: SNV strih-snv, PP strih-pp), path `/`, as a WebSocket client (reconnect every
-  5 s, heartbeat 15 s / 3 s / 2 misses). Both the name and the port are hard-coded: the server side
+  5 s, ping every 10 s, given up after 30 s without a word from the relay). Both the name and the port are hard-coded: the server side
   announces exactly that name.
 - **The server is `strih-tally`** on each Linux strih box (strih-snv, strih-pp): a relay on :9240
   plus a client of the strih OBS, which sends the program/preview camera. See
