@@ -145,6 +145,12 @@ optional argument separated by one space.
 - WiFi radio kept awake (`WIFI_NONE_SLEEP`), `persistent(false)`, auto-reconnect; no print in the
   hot loop (a per-loop UART print blocks and starves the WebSocket).
 - Logs on the USB port (UART0, 115200): `[link]` every 10 s, connect/disconnect with RSSI, pongs.
+- **v18 (tally#1): only 30 s without ANY word from the relay (pong or frame) cuts the connection** (`tally_relay_silent`);
+  the library's own cut on late pongs is off. The relay's keepalive waits 40 s for a light's pong
+  (`LIGHT_PONG_S`, must stay above the light's 30 s). The rig WiFi stalls for seconds (3.7 s ping, 22.12.2026) and TCP's
+  retransmit backoff stretches that: a pong was 26 s old while frames still arrived. In `[WSc] Disconnected!`,
+  `pong_age` + `frame_age` both ~30 s = the light gave up; else the relay or the WiFi ended it. Bench: DROP one
+  light's tcp/9240 on the strih for 11 s. `/api/status` read once a minute misses most drops; count `LEAVE` lines.
 - Build + flash from dev1: `tally/esp/README.md`.
 
 ## The firmware credentials
@@ -299,7 +305,8 @@ the code keeps:
 - **Never lower the S3 CPU clock.** The 64-pixel stream is 1536 RMT symbols in 48-symbol blocks,
   refilled by interrupt; at 80 MHz with the WiFi on the refill came late and the matrix showed
   scrambled glyphs at full brightness (v7 -> v8). Heat is cut by the 24/255 LED cap, the 2 ms yield per
-  loop pass and the radio off on a cambox; `temp=` on the S3 link line measures it (~45-55 C chip).
+  loop pass and the radio off on a cambox; `temp=` on the S3 link line measures it
+  (22.12.2026, full red: 47 C on USB with the radio off, 66 C steady after 2 h on WiFi; guard from 70 C).
 - **esptool's reset after a flash is a USB chip reset** (`rst:0x15 USB_UART_CHIP_RESET`), not a power-on;
   v9 does one `esp_restart()` on `ESP_RST_USB` / `ESP_RST_JTAG` so the LEDs start clean.
 - **A cambox flash writes the merged image, which clears the S3's NVS**: WiFi / OTA / id come back from
@@ -334,8 +341,9 @@ The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `S
   `journalctl -u cambox-tally | grep 'light WiFi'` on each cambox shows which lights carry the new WiFi.
   The fingerprint's VALUE never goes into the journal (`wififp=(hidden)`): it is a fast 32-bit check of
   the password.
-- **SNV's AP still took the OLD password on 22.12.2026** while the camboxes got the new one at 00:04: a light
-  before v16 on their USB lost its WiFi fallback that moment.
+- **A wrong credential on a cambox takes a light's WiFi away** (SNV, 22.12.2026: an install put the OLD
+  password back at 00:04, the AP runs the NEW one): a light before v16 on that USB lost its WiFi fallback,
+  a v16 one joined its other stored network. `wifi=4` right after USB goes silent = check the credential first.
 - **The credential is read at service start:** a changed `tally-wifi.conf` moves the lights only after
   `cambox-tally` restarts (the deploy restarts it).
 - **Before v16 a light stored ONE WiFi, so the order was the opposite of the shading boards** (v16 keeps
