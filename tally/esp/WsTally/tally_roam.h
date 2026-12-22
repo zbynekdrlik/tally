@@ -1,4 +1,4 @@
-/* tally#1 + tally#2 (firmware v12): the light's two link decisions, pure C so pytest compiles them on the
+/* tally#1 + tally#2 (firmware v12): the light's link decisions, pure C so pytest compiles them on the
  * host (as C and as C++, the way the Arduino build reads them): tests/python/test_tally_roam_heat_12.py.
  *
  * tally_roam_pick: Poprad 12.12.2026, lights on the mesh satellites held -75..-77 dBm and dropped every
@@ -12,6 +12,10 @@
  * never below TALLY_HEAT_MIN: the tally must stay readable, never dark. A step goes back down only
  * TALLY_HEAT_HYST_C below its threshold (review 15.12.2026: a chip at 70 C must not pump the brightness
  * every 10 s); no reading (NAN, or the ESP8266's -273 sentinel) never moves the step.
+ *
+ * tally_relay_silent (tally#1, firmware v18): the rig's WiFi stalls for seconds with the station still linked.
+ * The relay connection is given up only when NOTHING came from the relay for TALLY_RELAY_SILENT_MS, neither a
+ * pong nor a tally frame (the relay resends the state every 10 s): while frames arrive the colour is right.
  */
 #ifndef TALLY_ROAM_H
 #define TALLY_ROAM_H
@@ -25,6 +29,7 @@
 #define TALLY_HEAT_HOT_C 80
 #define TALLY_HEAT_MIN 6
 #define TALLY_HEAT_HYST_C 3
+#define TALLY_RELAY_SILENT_MS 30000
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +48,12 @@ static inline int tally_roam_pick(int cur_rssi, const uint8_t *cur_bssid, int n,
     if (best < 0 || rssi[i] > rssi[best]) best = i;
   }
   return best;
+}
+
+/* 1 = nothing heard from the relay for TALLY_RELAY_SILENT_MS. Signed: an event handled after the loop took
+ * its now lies in the future and is no silence. */
+static inline int tally_relay_silent(uint32_t now, uint32_t last_pong, uint32_t last_frame) {
+  return (int32_t)(now - last_pong) >= TALLY_RELAY_SILENT_MS && (int32_t)(now - last_frame) >= TALLY_RELAY_SILENT_MS;
 }
 
 /* The step threshold: step 1 (warm) from TALLY_HEAT_WARM_C, step 2 (hot) from TALLY_HEAT_HOT_C. */

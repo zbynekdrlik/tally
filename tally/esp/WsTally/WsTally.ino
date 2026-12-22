@@ -92,7 +92,8 @@
 // v15 (tally#2, owner 18.12.2026): the C3's onboard LED dark, the heartbeat, the button's dots + fill.
 // v16 (tally#9): up to TALLY_NETS_MAX stored WiFi networks; a failed join falls back to another one.
 // v17 (tally#9): the working network is no longer counted as failed the moment USB goes silent.
-#define FW_VERSION 17
+// v18 (tally#1): a WiFi stall of a few seconds no longer cuts the relay connection; a disconnect says why.
+#define FW_VERSION 18
 
 // EEPROM layout: [0] luminance, [1] WIFI_MAGIC when a WiFi is stored, [2..34] SSID, [35..99] password
 // (v2), [100] OTA_MAGIC when an OTA password is stored, [101..165] the OTA password (v3, after v2's bytes,
@@ -754,6 +755,11 @@ void readUsb(unsigned long now) {
   }
 }
 
+// tally#1 (v18): when the relay was last heard; tally_relay_silent() decides on them, the disconnect line
+// shows them (both ages 30 s = the light gave up; a small one = the relay or the WiFi ended the connection)
+unsigned long last_pong_ms = 0;
+unsigned long last_frame_ms = 0;
+
 void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
 
 	switch(type) {
@@ -761,12 +767,14 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
       USE_SERIAL.printf("[WSc] Error!!!\n");
       break;
 		case WStype_DISCONNECTED:
-			USE_SERIAL.printf("[WSc] Disconnected! t=%lus rssi=%d\n", millis() / 1000, (int)WiFi.RSSI());
+			USE_SERIAL.printf("[WSc] Disconnected! t=%lus rssi=%d pong_age=%lums frame_age=%lums\n", millis() / 1000,
+                        (int)WiFi.RSSI(), millis() - last_pong_ms, millis() - last_frame_ms);
       io_status = false;
 			break;
 		case WStype_CONNECTED: {
 			USE_SERIAL.printf("[WSc] Connected to url: %s t=%lus rssi=%d\n", payload, millis() / 1000, (int)WiFi.RSSI());
       io_status = true;
+      last_pong_ms = last_frame_ms = millis();
       doSignal(white, R_DOT);
 			// send message to server when Connected
       String message = joinText();
@@ -774,6 +782,7 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
 		}
 			break;
 		case WStype_TEXT:
+      last_frame_ms = millis();
 			USE_SERIAL.printf("[WSc] get text: %s\n", payload);
       //String message = (char*)payload;
       if (usbActive(millis())) {
@@ -792,6 +801,7 @@ void webSocketEvent(WStype_t type, uint8_t * payload, size_t length) {
       break;
     case WStype_PONG:
       // answer to a ping we send
+      last_pong_ms = millis();
       USE_SERIAL.printf("[WSc] get pong t=%lus\n", millis() / 1000);
       break;
     default:
@@ -1000,10 +1010,10 @@ void setup() {
 	webSocket.setReconnectInterval(5000);
 
   // start heartbeat (optional)
-  // ping server every 15000 ms
-  // expect pong from server within 3000 ms
-  // consider connection disconnected if pong is not received 2 times
-  webSocket.enableHeartbeat(15000, 3000, 2);
+  // ping server every 10000 ms, again after 8000 ms without a pong; 0 = the library never disconnects on
+  // late pongs: with 3000 ms x 2 (before v18) a WiFi stall of seconds cut a working connection (tally#1).
+  // loop() gives a silent relay up (tally_relay_silent)
+  webSocket.enableHeartbeat(10000, 8000, 0);
 
 }
 
@@ -1285,6 +1295,10 @@ void loop() {
 	if(WiFi.status() == WL_CONNECTED) {
     webSocket.loop();
     wifi_status = true;
+    if (io_status && tally_relay_silent(currentMillis, last_pong_ms, last_frame_ms)) {
+      USE_SERIAL.printf("[WSc] nothing from the relay for %d s: connecting again\n", TALLY_RELAY_SILENT_MS / 1000);
+      webSocket.disconnect();
+    }
     startOta();
     if (ota_started) ArduinoOTA.handle();
   } else {

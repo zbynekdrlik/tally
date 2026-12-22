@@ -74,7 +74,7 @@ def test_the_sketch_cuts_only_on_that_rule_and_the_library_never():
     ping_ms, _, count = (int(n) for n in calls[0])
     assert count == 0, "the library must not cut on late pongs"
     assert 0 < ping_ms <= 10000  # at least two pings before the 30 s are over
-    assert re.search(r"if \(io_status && tally_relay_silent\(now, last_pong_ms, last_frame_ms\)\) \{[^}]*"
+    assert re.search(r"if \(io_status && tally_relay_silent\(currentMillis, last_pong_ms, last_frame_ms\)\) \{[^}]*"
                      r"webSocket\.disconnect\(\);", _code(), re.S)
 
 
