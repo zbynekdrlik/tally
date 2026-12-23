@@ -148,6 +148,18 @@ def usb_vendor(dev, sysfs="/sys"):
     return None
 
 
+def light_mac(dev, sysfs="/sys"):
+    """The last 6 hex of the MAC in an Espressif light's USB serial number (its JOIN name has the same), or
+    None (tally#15)."""
+    node = os.path.realpath("%s/class/tty/%s/device" % (sysfs, os.path.basename(os.path.realpath(dev))))
+    try:
+        with open(os.path.join(os.path.dirname(node), "serial")) as f:
+            m = re.fullmatch(r"(?:[0-9A-F]{2}:){3}([0-9A-F]{2}):([0-9A-F]{2}):([0-9A-F]{2})", f.read().strip())
+    except OSError:
+        return None
+    return "".join(m.groups()) if m else None
+
+
 def light_chip(dev, sysfs="/sys"):
     dev = os.path.realpath(dev)  # a --device /dev/serial/by-id/... link: its tty's name
     """The chip a tty's USB vendor says (esp8266 / esp32s3), or None for any other device."""
@@ -267,6 +279,7 @@ CAM_RE = re.compile(r"^cam(\d+)$", re.I)
 VERSION_ASK_EVERY_S = 2.0
 VERSION_WAIT_S = 8.0       # no VERSION answer by then = a broken / v1 light: recovery flash
 SET_ID_EVERY_S = 10.0
+LETTER_ASK_EVERY_S = 30.0  # a light without a letter: how often the relay is asked for one (tally#15)
 SET_SECRET_EVERY_S = 60.0  # a SET-WIFI / SET-OTA the light did not take is re-sent at most once a minute
 FLASH_FAIL_HOLD_S = 3600.0  # one failed flash per device per hour, never a tight retry loop
 FLASH_TIMEOUT_S = 180.0
@@ -384,12 +397,14 @@ class Keeper:
         # issue 1587: the letter a light reported before this cambox flashed it (the S3's merged image
         # clears its NVS); sent back once the updated light reports none
         self.carry_letter = None
+        self.mac = None          # the last 6 of its MAC, from its USB serial (tally#15)
+        self.reported = self.reported_at = None  # its last (mac, letter) told to the relay
         self.reset(0.0)
 
-    def reset(self, now, chip=None):
+    def reset(self, now, chip=None, mac=None):
         """A (re)opened light: nothing known about it yet (chip: its USB vendor's, when known)."""
         if chip is not None:
-            self.chip = chip
+            self.chip, self.mac = chip, mac
         self.opened_at = now
         self.id_at = None
         self.wifi_at = self.ota_at = None
@@ -427,8 +442,25 @@ class Keeper:
         credential's. A light that cannot say which WiFi it holds is left on it, as before v11."""
         return self.wifi_state() in ("no WiFi", "another WiFi than the credential's")
 
+    def letter_report(self, now):
+        """What to tell the relay about this light's letter now (tally#15), or None. Only the S3 matrix can show
+        one. A light without a letter asks again until it has one."""
+        if (self.mac is None or self.info is None or self.info["board"] != "esp32s3" or self.info["fw"] < 5
+                or self.carry_letter is not None):
+            return None
+        letter = self.info.get("letter")
+        if self.reported == (self.mac, letter) and (letter or now - self.reported_at < LETTER_ASK_EVERY_S):
+            return None
+        self.reported, self.reported_at = (self.mac, letter), now
+        return "LIGHT-LETTER %s %s" % (self.mac, letter or "-")
+
     def on_relay(self, text):
         cmd, _, arg = text.strip().partition(" ")
+        if cmd == "SET-LETTER":  # the relay's answer to letter_report; `lines` sends it to a light without one
+            m = re.fullmatch(r"([0-9A-F]{6}) ([A-Z])", arg)
+            if m and m.group(1) == self.mac:
+                self.carry_letter = m.group(2)
+            return
         if cmd in ("TALLY-PGM", "TALLY-PVW"):
             try:
                 n = int(arg)
@@ -444,6 +476,7 @@ class Keeper:
         """No relay = what the light shows (it falls back to its WiFi) is unknown: no flash starts."""
         self.pgm = self.pvw = 0
         self.tally_known = False
+        self.reported = None
 
     def on_version(self, info):
         """A VERSION line (an answer, or a light that just rebooted / changed its id). Returns
@@ -746,7 +779,7 @@ def run(args, gate=None, snapshot=None):
                 continue
             keeper.target = read_target(args.firmware_dir)[0]
             keeper.images = {b for b in BOARD_FLASH if board_image(args.firmware_dir, b)}
-            keeper.reset(now, chip)
+            keeper.reset(now, chip, light_mac(dev))
             wifi_logged = None  # a (re)opened light may be another light
             deaf_logged = False
         if relay.sock is None and now >= relay_retry:
@@ -819,6 +852,13 @@ def run(args, gate=None, snapshot=None):
                     continue
             elif held is not None:
                 held = None
+            report = keeper.letter_report(now) if relay.sock is not None else None
+            if report:
+                try:
+                    relay.sock.sendall(ws_frame(report))
+                except OSError as exc:
+                    raise ConnectionError("sending to the relay: %s" % exc) from exc
+                LOG.info("-> relay %s", report)
             if relay.sock is not None and now - last_ping >= PING_EVERY_S:
                 lines.append(b"PING\n")
                 last_ping = now

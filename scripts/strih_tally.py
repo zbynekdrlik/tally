@@ -345,6 +345,13 @@ def load_drivers(path):
             if isinstance(k, str) and len(k) == 1 and "A" <= k <= "Z" and v in ("cambox", "wifi")}
 
 
+def load_letters(path):
+    """Which light has which letter, from `path` (tally#15): letter -> the last 6 of its MAC; {} when there is
+    none yet. A broken file is kept aside (`read_table`)."""
+    raw = read_table(path, "tally letters", "letter -> light")
+    return {k: v for k, v in raw.items() if decision.parse_light_letter(f"LIGHT-LETTER {v} {k}")}
+
+
 class Tally:
     def __init__(self, obs_url, resend_s=10.0, obs_loss_s=10.0, retry_s=2.0, firmware_dir=FIRMWARE_DIR,
                  ota_password="", ota_port=OTA_HOST_PORT, wanted_path=None, vswitcher_url=None):
@@ -373,6 +380,9 @@ class Tally:
         # table needs it for a light that is off too (dcontroller#246)
         self.drivers_path = os.path.join(os.path.dirname(wanted_path), "drivers.json") if wanted_path else None
         self.drivers = load_drivers(self.drivers_path) if self.drivers_path else {}
+        # letter -> the light that has it (letters.json), so a new light gets a free one (tally#15)
+        self.letters_path = os.path.join(os.path.dirname(wanted_path), "letters.json") if wanted_path else None
+        self.letters = load_letters(self.letters_path) if self.letters_path else {}
         self.run_id = f"{os.getpid()}-{int(time.time())}"
         self._locks = {}
         self._ignored = set()
@@ -446,6 +456,34 @@ class Tally:
             return [f"TALLY-PVW {(self.state or (0, 0))[1]}", "TALLY-TRS"]
         return decision.full_messages(self.state or (0, 0))
 
+    def _learn_letter(self, letter, mac):
+        """The light `mac` has `letter`: keep it. A letter another light has stays with that one."""
+        owner = self.letters.get(letter)
+        if owner == mac:
+            return
+        if owner is not None:
+            LOG.warning("letter %s is on two lights: %s and %s", letter, owner, mac)
+            return
+        self.letters = {k: v for k, v in self.letters.items() if v != mac} | {letter: mac}
+        LOG.info("light %s has the letter %s", mac, letter)
+        if self.letters_path:
+            save_json_table(self.letters_path, self.letters, "tally letters")
+
+    async def _on_light_letter(self, conn, text):
+        """A cambox reports its light; one without a letter gets a free one (tally#15)."""
+        report = decision.parse_light_letter(text)
+        if report is None or not decision.is_bridge(self.joined.get(conn)):
+            return
+        mac, letter = report
+        if letter is None:
+            letter = decision.letter_for(self.letters, set(self.wanted) | set(self.drivers), mac)
+            if letter is None:
+                LOG.warning("light %s has no letter and all 26 are taken", mac)
+                return
+            LOG.info("light %s on %s has no letter: it gets %s", mac, self.joined[conn], letter)
+            await self._send_one(conn, [f"SET-LETTER {mac} {letter}"])
+        self._learn_letter(letter, mac)
+
     async def handler(self, conn):
         peer = self._peer(conn)
         self.clients.add(conn)
@@ -461,6 +499,9 @@ class Tally:
                     # this service only, never relayed to the other lights
                     if conn in self.lights:
                         self.lights[conn].update(decision.parse_link(text))
+                    continue
+                if command == "LIGHT-LETTER":
+                    await self._on_light_letter(conn, text)
                     continue
                 if command not in RELAY_COMMANDS:
                     if text and conn not in self._ignored:
@@ -497,6 +538,8 @@ class Tally:
                             self.lights[conn]["board"] = fields["board"]
                         if "letter" in fields:  # v5 (issue 1587): the light's own letter
                             self.lights[conn]["letter"] = fields["letter"]
+                            if decision.mac_of_join(name):
+                                self._learn_letter(fields["letter"], decision.mac_of_join(name))
                         self._ota_confirm(name, peer, fields.get("fw"))
                     self._check_duplicates()
                     driver = decision.driver_of(fields)

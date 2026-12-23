@@ -270,6 +270,32 @@ def wanted_text(wanted, fields):
     return f"SET-ID-OF {letter} {wanted[letter]}"
 
 
+_LIGHT_LETTER = re.compile(r"LIGHT-LETTER ([0-9A-F]{6}) ([A-Z]|-)")
+_LIGHT_MAC = re.compile(r"ESP-([0-9A-F]{6})(?:-[0-9]+)?")
+
+
+def parse_light_letter(text):
+    """A cambox's report of its light (tally#15): `LIGHT-LETTER <MAC's last 6> <A-Z|->` -> (mac, letter or
+    None), else None."""
+    m = _LIGHT_LETTER.fullmatch(text or "")
+    return (m.group(1), None if m.group(2) == "-" else m.group(2)) if m else None
+
+
+def mac_of_join(name):
+    """The last 6 of the MAC in a light's JOIN name `ESP-<mac>[-<n>]`, else None."""
+    m = _LIGHT_MAC.fullmatch(name or "")
+    return m.group(1) if m else None
+
+
+def letter_for(letters, taken, mac):
+    """The letter of a light that has none: the one it had (`letters`: letter -> mac), else the first of A-Z
+    that is neither there nor in `taken`, else None."""
+    for letter, owner in letters.items():
+        if owner == mac:
+            return letter
+    return next((c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if c not in letters and c not in taken), None)
+
+
 def driver_of(fields):
     """A JOIN's driver for the owner's table (issue 1587): cambox (src=usb, a cambox sets its number) or
     wifi (any other source); None without a letter or a source."""

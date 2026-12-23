@@ -5,3 +5,4 @@
 - 22.12.2026 #1 PR #13 -> v0.1.7 (ae9ee72): firmware v18, the relay is given up only after 30 s of silence; the relay waits 40 s for a pong. #2 + #9 closed. Bench: 8 stalls of 11 s, 7 ridden, 1 cut by the old relay.
 - 22.12.2026 #1 (WiFi drops): v0.1.7 proof run on SNV, 4 h on WiFi with no disconnect; parked ops-wait for the PP install (camera-box#1619)
 - 23.12.2026 #15 PR #16 + #17 -> v0.1.9: a blank S3 light that does not read its USB gets its recovery flash. Lights E, F, G flashed by hand on cam2. v0.1.8 was never released (its main run failed on a racy test).
+- 23.12.2026 #14 PR #18 -> v0.1.10: strih-tally follows vswitcher with --vswitcher (tried on its simulator).

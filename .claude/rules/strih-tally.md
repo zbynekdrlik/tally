@@ -315,7 +315,11 @@ the code keeps:
 - **A cambox flash writes the merged image, which clears the S3's NVS**: WiFi / OTA / id come back from
   the cambox, the letter from `Keeper.carry_letter` (the VERSION before the flash, sent back once). A
   strih OTA writes the app only and keeps NVS (letter included).
-- **Probe a new board before it gets a letter:** a no-WiFi sketch that paints each row one solid colour
+- **A new S3 light gets its letter by itself** (tally#15, v0.1.11): its cambox reports
+  `LIGHT-LETTER <MAC's last 6> <A-Z|->`, strih-tally answers `SET-LETTER <MAC> <letter>` with the light's
+  own earlier letter or the first free one and keeps `letters.json` (letter -> MAC) beside `wanted.json`.
+  Unique per venue only: SNV and PP have a table each. Rings (C3, ESP8266) get none.
+- **A board that looks broken: probe it** with a no-WiFi sketch that paints each row one solid colour
   (red, green, blue, white, repeated). One delivered board (D4:05:92:41:18:20) was broken from row 3,
   which only a full-matrix picture shows (a pixel-0..10 probe and the letter glyphs looked fine).
 - **The idle dot needs its own colour on the matrix** ((255, 200, 150) under the 24/255 cap); the ring's
