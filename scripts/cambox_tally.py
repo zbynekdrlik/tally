@@ -42,6 +42,7 @@ a 1 s idle wait; the API stays up and reports off. Off is kept in the unit's Sta
 """
 import argparse
 import base64
+import fcntl
 import glob
 import hashlib
 import logging
@@ -67,6 +68,7 @@ TALLY_COMMANDS = frozenset({"TALLY-PGM", "TALLY-PVW", "TALLY-TRS", "TALLY-LOCK",
 LINE_MAX = 64  # the firmware drops a longer line
 PING_EVERY_S = 1.0
 RETRY_S = 2.0
+DRAIN_S = 1.0  # the longest wait for a light to take its last line
 FRAME_MAX = 4096
 CONNECT_TIMEOUT_S = 1.0  # the relay is on the venue LAN; a dead one must not stall the light's loop
 
@@ -172,6 +174,32 @@ def open_serial(dev):
     attrs[4] = attrs[5] = termios.B115200
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
     return fd
+
+
+def unsent(fd):
+    """Bytes the light has not taken yet; 0 for an unplugged one."""
+    try:
+        return struct.unpack("i", fcntl.ioctl(fd, termios.TIOCOUTQ, b"\0" * 4))[0]
+    except OSError:
+        return 0
+
+
+def drain_serial(fd, seconds=DRAIN_S):
+    """tcdrain with an end: a light that does not read would hold it forever (tally#15)."""
+    end = time.monotonic() + seconds
+    while unsent(fd) and time.monotonic() < end:
+        time.sleep(0.02)
+
+
+def close_serial(fd):
+    """Close the light's tty; bytes it never took are thrown away, else the kernel waits up to 30 s for
+    them (tally#15)."""
+    if unsent(fd):
+        try:
+            termios.tcflush(fd, termios.TCOFLUSH)
+        except termios.error as exc:  # unplugged right now: nothing left to throw away
+            LOG.debug("tcflush: %s", exc)
+    os.close(fd)
 
 
 class Relay:
@@ -667,6 +695,7 @@ def run(args, gate=None, snapshot=None):
     missing_logged = False
     held = None
     wifi_logged = None  # issue 1595: the light's WiFi against the credential, one journal line per change
+    deaf_logged = False  # tally#15: "does not read" is said once per opened light
     LOG.info("camera id %s, credentials %s, firmware %s", args.id if args.id is not None else "none (no SET-ID)",
              ",".join(sorted(conf)) or "none", args.firmware_dir)
     def publish(on):
@@ -682,7 +711,7 @@ def run(args, gate=None, snapshot=None):
                 LOG.info("OFF: %s closed, the relay left (the light falls back to its own WiFi)",
                          dev if fd is not None else "no light")
                 if fd is not None:
-                    os.close(fd)
+                    close_serial(fd)
                 fd = reader = None
                 relay.close()
                 keeper.relay_lost()
@@ -719,6 +748,7 @@ def run(args, gate=None, snapshot=None):
             keeper.images = {b for b in BOARD_FLASH if board_image(args.firmware_dir, b)}
             keeper.reset(now, chip)
             wifi_logged = None  # a (re)opened light may be another light
+            deaf_logged = False
         if relay.sock is None and now >= relay_retry:
             try:
                 relay.connect()
@@ -773,10 +803,10 @@ def run(args, gate=None, snapshot=None):
                     LOG.warning("FLASH %s: %s, the %s image, esptool at %s baud", dev, reason, board, FLASH_BAUD)
                     try:
                         os.write(fd, b"UPDATING\n")  # violet "do not unplug"; esptool resets it next
-                        termios.tcdrain(fd)
-                    except (OSError, termios.error) as exc:  # unplugged right now: the flash fails below
+                        drain_serial(fd)
+                    except OSError as exc:  # it does not read, or it is unplugged: the flash fails below
                         LOG.warning("UPDATING to %s: %s", dev, exc)
-                    os.close(fd)
+                    close_serial(fd)
                     fd = reader = None
                     ok, detail = flash(args.firmware_dir, board_image(args.firmware_dir, board), dev, board)
                     keeper.flash_done(dev, ok, time.monotonic())
@@ -795,7 +825,17 @@ def run(args, gate=None, snapshot=None):
             for line in keeper.lines(now):
                 lines.append(line)
             for line in lines:
-                os.write(fd, line)
+                try:
+                    os.write(fd, line)
+                except BlockingIOError:
+                    if keeper.info is not None:
+                        raise  # it answered and stopped reading: opened again below
+                    # tally#15: a blank board never reads its USB, so the buffer is full. It is not unplugged:
+                    # the port stays open and its silence runs on to the recovery flash.
+                    if not deaf_logged:
+                        LOG.warning("light %s does not read what it is sent (a blank or hung board)", dev)
+                        deaf_logged = True
+                    break
                 word = line.split(b" ", 1)[0].strip()
                 if word in (b"SET-WIFI", b"SET-OTA"):
                     LOG.info("-> light %s (from the credential, not logged)", word.decode())
@@ -809,7 +849,7 @@ def run(args, gate=None, snapshot=None):
         except OSError as exc:
             LOG.warning("light %s lost: %s", dev, exc)
             if fd is not None:
-                os.close(fd)
+                close_serial(fd)
             fd = reader = None
 
 
