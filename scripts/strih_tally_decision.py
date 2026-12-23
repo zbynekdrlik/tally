@@ -68,6 +68,23 @@ def state_of(program, preview, studio, tree, cameras):
     return (camera_of_scene(program, tree, cameras), pvw)
 
 
+_VS_CAMERA = re.compile(r"cam([1-9][0-9]?)")
+
+
+def vswitcher_state(state):
+    """(pgm, pvw) of a vswitcher API v1 state (tally#14). `tally` lists the cameras really seen, by the ids
+    `cam<n>`. One is the lit one; of several (a fade) the camera of `program` / `preview` is, which is the
+    fade's target from its first frame; with Moderatori there, the camera in it. Else none (0)."""
+    def lit(seen, main):
+        if main == "moderatori":
+            main = (state.get("moderatori") or {}).get("camera")
+        cams = {i: int(m.group(1)) for i in seen if (m := _VS_CAMERA.fullmatch(i))}
+        return next(iter(cams.values())) if len(cams) == 1 else cams.get(main, 0)
+
+    tally = state["tally"]
+    return (lit(tally["program"], state.get("program")), lit(tally["preview"], state.get("preview")))
+
+
 def full_messages(state):
     """The whole state, preview first: the firmware keeps the previous program camera on PGM."""
     pgm, pvw = state
@@ -162,21 +179,25 @@ SET_NUMBER_HOW = ("send the text `SET-ID-OF <A-Z> <1-99>` over this service's We
                   "cambox drives keeps the cambox's number")
 
 
+# where program + preview come from; `obs_connected` in the status = the one in use is connected
+SOURCE_NAMES = {"obs": "the strih OBS", "vswitcher": "vswitcher"}
+
+
 def status_json(app, version, run_id, obs_connected, pgm, pvw, program_scene, preview_scene, lamps, now,
-                wanted=None, drivers=None):
+                wanted=None, drivers=None, source="obs"):
     """The `/api/status` body: the service's own health judgement + one tally link per connected lamp,
     + the numbers the owner gave per letter (issue 1587)."""
     links = [_lamp_link(lp, obs_connected, pgm, pvw, program_scene, preview_scene, now)
              for lp in sorted(lamps, key=lambda x: x["name"])]
     problems = []
     if not obs_connected:
-        problems.append("the strih OBS is not connected: every lamp shows gray")
+        problems.append(f"{SOURCE_NAMES[source]} is not connected: every lamp shows gray")
     for link in links:
         problems += link["problems"]
     health = "bad" if not obs_connected else ("warn" if problems else "ok")
     return {"app": app, "version": version, "run_id": run_id, "health": health, "problems": problems,
             "pgm": pgm, "pvw": pvw, "program_scene": program_scene, "preview_scene": preview_scene,
-            "obs_connected": obs_connected, "links": links,
+            "source": source, "obs_connected": obs_connected, "links": links,
             "wanted": dict(sorted((wanted or {}).items())), "set_number": SET_NUMBER_HOW,
             # each letter's LAST-SEEN driver, also for a light that is off now (dcontroller#246)
             "drivers": dict(sorted((drivers or {}).items()))}
