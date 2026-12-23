@@ -13,8 +13,8 @@ Stdlib only (the cambox has python3, no websockets / pyserial). One log line per
 v3 (issue 1578): on every (re)appearance the light is asked `VERSION?`. An older firmware than the
 installed artifact (/usr/local/lib/camera-box/tally, FIRMWARE_VERSION) is flashed with the
 artifact's own esptool.py (`write_flash 0x0` at 230400) the moment the camera is gray (never while
-it shows program or preview; TEST and EVENT alike); a light that never answers is flashed at once
-(recovery); one failed flash per device per hour. `wifi=none` gets SET-WIFI, `ota=none` SET-OTA,
+it shows program or preview; TEST and EVENT alike); a light that never answers is flashed at once,
+on air too (recovery, tally#15); one failed flash per device per hour. `wifi=none` gets SET-WIFI, `ota=none` SET-OTA,
 both from the systemd credential `tally-wifi` (never logged); SET-ID <camera number> after every
 VERSION line and every 10 s.
 
@@ -383,7 +383,7 @@ class Keeper:
     camera is on air (the relay's program or preview = this camera's id), nor while that is UNKNOWN
     (no TALLY frame since the relay connected: at service start, a relay down); it starts the moment
     the light is gray. Updates run in TEST and EVENT alike. A light that never answers VERSION? (a
-    half-flashed or v1 light) is flashed at once (recovery); one failed flash per device per hour.
+    blank or half-flashed light) is flashed at once, on air too (recovery, tally#15); one failed flash per device per hour.
     """
 
     def __init__(self, cam_id, target, conf, images=None):
@@ -511,7 +511,7 @@ class Keeper:
             return "the installed firmware has no %s image: the light is left as it is" % self.board()
         if not self.tally_known:
             return "the tally state is unknown (no TALLY frame from the relay yet): the flash waits for gray"
-        if self.on_air():
+        if self.info is not None and self.on_air():  # a silent light shows nothing (owner, 23.12.2026, tally#15)
             return "camera %d is on air (pgm=%d pvw=%d): the flash waits for gray" % (self.cam_id, self.pgm, self.pvw)
         last = self.fail_at.get(dev)
         if last is not None and now - last < FLASH_FAIL_HOLD_S:
