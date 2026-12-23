@@ -6,3 +6,4 @@
 - 22.12.2026 #1 (WiFi drops): v0.1.7 proof run on SNV, 4 h on WiFi with no disconnect; parked ops-wait for the PP install (camera-box#1619)
 - 23.12.2026 #15 PR #16 + #17 -> v0.1.9: a blank S3 light that does not read its USB gets its recovery flash. Lights E, F, G flashed by hand on cam2. v0.1.8 was never released (its main run failed on a racy test).
 - 23.12.2026 #14 PR #18 -> v0.1.10: strih-tally follows vswitcher with --vswitcher (tried on its simulator).
+- 23.12.2026 #15 PR #19 -> v0.1.11: strih-tally gives a new S3 light the first free letter; install camera-box#1654.

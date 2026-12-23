@@ -142,3 +142,21 @@ def test_unsent_of_a_closed_tty_is_nothing():
     os.close(master)
     os.close(slave)
     assert ct.unsent(slave) == 0
+
+
+def test_a_silent_light_is_flashed_on_air_a_working_one_waits():
+    """Owner 23.12.2026: a blank light shows nothing, so its flash does not wait for the camera to leave program."""
+    k = ct.Keeper(2, 18, {}, images={"esp32s3"})
+    k.reset(0.0, "esp32s3")
+    assert k.flash_blocked("d", 9.0) is not None              # no word from the relay yet
+    k.on_relay("TALLY-PVW 5")
+    k.on_relay("TALLY-PGM 2")
+    k.lines(0.0)
+    assert k.flash_reason(9.0, "d").startswith("recovery")
+    assert k.flash_blocked("d", 9.0) is None
+    k.on_version(ct.parse_version("VERSION 17 wifi=set id=2 src=usb ota=set board=esp32s3 letter=G"))
+    assert k.flash_reason(9.0, "d") == "update v17 -> v18"
+    assert "on air" in k.flash_blocked("d", 9.0)
+    k.flash_done("d", False, 10.0)                            # a failed flash still holds for an hour
+    k.on_relay("TALLY-PGM 2")
+    assert "failed" in k.flash_blocked("d", 20.0)

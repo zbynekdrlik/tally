@@ -206,7 +206,8 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
   on and the old ones must come up by themselves (owner ROZHODNUTÉ 8.12.2026). `strih_tally_decision.ota_verdict`
   takes no rig mode; a test pins its signature.
 - **Never START a flash/OTA while the light shows PGM (red) or PVW (green).** Wait until gray, no hold
-  time. A light that does not answer `VERSION?` (v1/v2, broken) is flashed at once over USB (recovery).
+  time. A light that does not answer `VERSION?` (blank, broken) is flashed at once over USB (recovery), on
+  air too: it shows nothing (owner, 23.12.2026, tally#15).
 - **An UNKNOWN tally state is never gray** (review 8.12.2026): the cambox `Keeper.tally_known` is false
   until a `TALLY-PGM/PVW` frame arrives after the relay connected and again whenever the relay is lost;
   the strih skips its OTA round while `state is None` (OBS never read). This holds for a recovery flash
