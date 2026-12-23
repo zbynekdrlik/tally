@@ -138,10 +138,6 @@ def test_silence_means_a_dead_connection_then_gray(monkeypatch):
         async with asyncio.timeout(5):
             while len(fake.conns) < 2:                                             # connected again by itself
                 await asyncio.sleep(0.01)
-        fake.handler = None
-
-        async def refuse(ws):
-            await ws.close()
         for ws in fake.conns:
             await ws.close()
         tally.vswitcher_url = "ws://127.0.0.1:1"

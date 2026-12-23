@@ -27,11 +27,15 @@ verify-strih item 42 (scripts/lib/strih-tally.sh).
     while the transition runs (the firmware recolours on TALLY-PGM, so the TRS must come after it).
     SceneTransitionEnded / SceneTransitionVideoEnded (or TRANSITION_MAX_S without either) sends the
     full state again, which puts the lights back to red / green / gray.
-  * OBS GONE: retry every 2 s; once OBS has been unreachable (a hung OBS: unanswered WS keepalive
+  * VSWITCHER (tally#14): with `--vswitcher <ws url>` the service follows vswitcher's API v1 instead of OBS
+    (never both). The whole state comes first, then each change; `tally` names the cameras really seen,
+    so no scene is read (strih_tally_decision.vswitcher_state). A gap in `rev` asks for the whole state;
+    VSWITCHER_SILENT_S without a word = a dead connection. A running fade sends TALLY-TRS as above.
+  * OBS GONE (or vswitcher): retry every 2 s; once OBS has been unreachable (a hung OBS: unanswered WS keepalive
     pings, ~10 s) for 10 s -> TALLY-PVW 0 + TALLY-PGM 0 ONCE (no stale on-air red).
   * `GET /state` on the same port (the websockets process_request hook: a plain HTTP request is
     answered, a WS upgrade proceeds) -> JSON {pgm, pvw, program_scene, preview_scene, studio_mode,
-    obs_connected, camera_inputs, tallies}.
+    obs_connected, camera_inputs, tallies, source}; obs_connected = the source in use is connected.
   * `GET /api/status` (issue 1579): the rig-service contract for dcontroller -- health, problems and one
     `tally` link per connected lamp (to = cam<n>, detail = program/preview/off; warn after 3 connects
     in 10 min).
@@ -123,6 +127,7 @@ LIGHT_PING_S = 20.0
 LIGHT_PONG_S = 40.0
 # WS keepalive to OBS: a hung OBS (TCP open, nothing answering) is dropped within ~10 s.
 OBS_PING_S = 5.0
+VSWITCHER_SILENT_S = 3.0  # vswitcher says `alive` every second; this long without a word = dead (its API.md)
 NDI_INPUT_KIND = "ndi_source"
 FIRMWARE_DIR = "/usr/local/lib/camera-box/tally"
 OTA_CHECK_S = 5.0
@@ -342,8 +347,10 @@ def load_drivers(path):
 
 class Tally:
     def __init__(self, obs_url, resend_s=10.0, obs_loss_s=10.0, retry_s=2.0, firmware_dir=FIRMWARE_DIR,
-                 ota_password="", ota_port=OTA_HOST_PORT, wanted_path=None):
+                 ota_password="", ota_port=OTA_HOST_PORT, wanted_path=None, vswitcher_url=None):
         self.obs_url = obs_url
+        self.vswitcher_url = vswitcher_url              # tally#14: given = followed instead of OBS
+        self.source = "vswitcher" if vswitcher_url else "obs"
         self.firmware_dir = firmware_dir
         self.ota_password = ota_password
         self.ota_port = ota_port
@@ -528,6 +535,7 @@ class Tally:
             "program_scene": self.program,
             "preview_scene": self.preview,
             "studio_mode": self.studio,
+            "source": self.source,
             "obs_connected": self.obs_connected,
             "camera_inputs": len(self.cameras),
             "tallies": sorted(f"{self._peer(c)} {n}" for c, n in self.joined.items()),
@@ -548,7 +556,7 @@ class Tally:
                              if k in light}})
         return decision.status_json("strih-tally", _version(), self.run_id, self.obs_connected, pgm, pvw,
                                     self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted,
-                                    drivers=self.drivers)
+                                    drivers=self.drivers, source=self.source)
 
     def contract_status(self):
         """The contract v2 status (tally#5): status_json while on; while off the service is fine (health ok)
@@ -557,7 +565,7 @@ class Tally:
             body = self.status_json()
         else:
             body = {"app": "strih-tally", "version": _version(), "run_id": self.run_id, "health": "ok",
-                    "problems": [], "links": [], "obs_connected": False,
+                    "problems": [], "links": [], "source": self.source, "obs_connected": False,
                     "wanted": dict(sorted(self.wanted.items())), "set_number": decision.SET_NUMBER_HOW,
                     "drivers": dict(sorted(self.drivers.items()))}
         return rig_contract.stamp(body, self.machine, "on" if self.on else "off")
@@ -616,7 +624,11 @@ class Tally:
         if tree:
             await self._read_tree(obs)
         self.studio, self.program, self.preview = studio, program, preview
-        new = decision.state_of(program, preview, studio, self.tree, self.cameras)
+        return await self._take_state(decision.state_of(program, preview, studio, self.tree, self.cameras), full)
+
+    async def _take_state(self, new, full=False):
+        """The source says who is lit: keep it and send the change (see refresh)."""
+        program, preview = self.program, self.preview
         old = self.state
         changed = decision.messages(old, new)
         self.state = new
@@ -687,6 +699,71 @@ class Tally:
                 if was or not failing:
                     LOG.warning("OBS disconnected: %s: %s (retrying every %ss)", self.obs_url,
                                 exc or type(exc).__name__, self.retry_s)
+                failing = True
+            finally:
+                self._obs_ws = None
+            await asyncio.sleep(self.retry_s)
+
+    # --- vswitcher instead of OBS (tally#14) -------------------------------------------------------
+
+    async def _vswitcher_state(self, state, full=False):
+        """One whole vswitcher state -> the lights. A fade that begins sends TALLY-TRS, its end the full state."""
+        names = {s["id"]: s for s in state.get("sources", [])}
+        self.cameras = {i: i for i, s in names.items() if s.get("kind") == "camera"}
+        self.studio = True   # vswitcher always has a preview
+        self.program, self.preview = (names.get(state.get(k), {}).get("name") or state.get(k)
+                                      for k in ("program", "preview"))
+        fading = bool((state.get("transition") or {}).get("active"))
+        began, ended = fading and not self.in_transition, self.in_transition and not fading
+        self.in_transition = fading
+        if began:
+            self.transition_since = time.monotonic()
+            LOG.info("fade started")
+        if ended:
+            LOG.info("fade ended: full state resent")
+        if not await self._take_state(decision.vswitcher_state(state), full or ended) and began:
+            await self.send_all(["TALLY-TRS"])
+
+    async def _follow_vswitcher(self, ws):
+        """Read one connection until it dies; the first message is the whole state."""
+        await ws.send(json.dumps({"type": "hello", "client": "strih-tally"}))
+        state = None
+        while True:
+            try:
+                msg = json.loads(await asyncio.wait_for(ws.recv(), VSWITCHER_SILENT_S))
+            except TimeoutError as exc:
+                raise ConnectionError(f"no word for {VSWITCHER_SILENT_S:g} s") from exc
+            kind = msg.get("type")
+            if kind == "state":
+                first, state = state is None, msg["state"]
+                await self._vswitcher_state(state, full=first)
+                if first:
+                    LOG.info("vswitcher connected: %s (version %s, program=%s preview=%s, %d camera(s))",
+                             self.vswitcher_url, state.get("version"), self.program, self.preview, len(self.cameras))
+            elif kind == "change" and state is not None:
+                gap = msg["rev"] != state["rev"] + 1
+                state = {**state, **msg["set"], "rev": msg["rev"]}
+                if gap:
+                    LOG.warning("vswitcher: a change was missed before rev %s: the whole state asked for", msg["rev"])
+                    await ws.send(json.dumps({"type": "state"}))
+                await self._vswitcher_state(state)
+
+    async def vswitcher_loop(self):
+        failing = False
+        while True:
+            try:
+                async with connect(self.vswitcher_url, max_size=None, open_timeout=REQUEST_TIMEOUT_S) as ws:
+                    self._obs_ws = ws
+                    self.in_transition = False
+                    await self._follow_vswitcher(ws)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- vswitcher down / restarting: retry
+                if self.obs_connected or not failing:
+                    LOG.warning("vswitcher disconnected: %s: %s (retrying every %ss)", self.vswitcher_url,
+                                exc or type(exc).__name__, self.retry_s)
+                self.obs_connected = False
+                self.in_transition = False
                 failing = True
             finally:
                 self._obs_ws = None
@@ -821,7 +898,8 @@ class Tally:
             if not self.gray_sent and now - self.last_obs_ok > self.obs_loss_s:
                 self.state = (0, 0)
                 self.gray_sent = True
-                LOG.warning("OBS lost > %ss: tally gray (TALLY-PVW 0 + TALLY-PGM 0)", self.obs_loss_s)
+                LOG.warning("%s lost > %ss: tally gray (TALLY-PVW 0 + TALLY-PGM 0)",
+                            "vswitcher" if self.vswitcher_url else "OBS", self.obs_loss_s)
                 await self.send_all(decision.full_messages(self.state))
 
     # --- lifecycle -------------------------------------------------------------------------------
@@ -841,7 +919,8 @@ class Tally:
                                    max_size=MAX_FRAME_BYTES, ping_interval=LIGHT_PING_S,
                                    ping_timeout=LIGHT_PONG_S)
         self._listen = (host, self._server.sockets[0].getsockname()[1])  # port 0 (tests): the same one after an off
-        self._tasks = [asyncio.create_task(c) for c in (self.obs_loop(), self.resend_loop(), self.fallback_loop(),
+        source = self.vswitcher_loop if self.vswitcher_url else self.obs_loop
+        self._tasks = [asyncio.create_task(c) for c in (source(), self.resend_loop(), self.fallback_loop(),
                                                         self.ota_loop())]
         return self._server
 
@@ -921,7 +1000,8 @@ async def _run(args):
     state_dir = os.environ.get("STATE_DIRECTORY")   # the unit's StateDirectory=strih-tally (issue 1587)
     tally = Tally(args.obs, resend_s=args.resend_s, obs_loss_s=args.obs_loss_s, retry_s=args.retry_s,
                   firmware_dir=args.firmware_dir, ota_password=read_ota_password(conf) if conf else "",
-                  wanted_path=os.path.join(state_dir, "wanted.json") if state_dir else None)
+                  wanted_path=os.path.join(state_dir, "wanted.json") if state_dir else None,
+                  vswitcher_url=args.vswitcher)
     LOG.info("tally firmware %s: v%s, OTA password %s", args.firmware_dir, read_target(args.firmware_dir)[0],
              "set" if tally.ota_password else "none (no OTA updates)")
     loop = asyncio.get_running_loop()
@@ -929,8 +1009,8 @@ async def _run(args):
     switch = contract_switch(tally, loop, args)
     await tally.start_server(args.host, args.port)
     contract = contract_server(tally, loop, args, switch)
-    LOG.info("strih-tally %s on %s:%d (OBS %s), contract API on %s:%d", "listening" if tally.on else "OFF",
-             args.host, args.port, args.obs, args.api_host, contract.port)
+    LOG.info("strih-tally %s on %s:%d (%s %s), contract API on %s:%d", "listening" if tally.on else "OFF",
+             args.host, args.port, "vswitcher" if args.vswitcher else "OBS", args.vswitcher or args.obs, args.api_host, contract.port)
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
@@ -984,6 +1064,8 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=9240)
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--obs", default="ws://127.0.0.1:4455")
+    p.add_argument("--vswitcher", metavar="WS_URL", help="follow vswitcher's API v1 instead of OBS, e.g. "
+                   "ws://127.0.0.1:8780/api/v1/ws (tally#14)")
     p.add_argument("--resend-s", type=float, default=10.0)
     p.add_argument("--obs-loss-s", type=float, default=10.0)
     p.add_argument("--retry-s", type=float, default=2.0)

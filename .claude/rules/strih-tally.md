@@ -323,6 +323,15 @@ the code keeps:
 - An old ESP8266 light whose stored OTA password is not the strih's derived one fails the strih OTA with
   `Authentication Failed` (retried hourly); its cambox USB update sends the current password first.
 
+## vswitcher instead of OBS (tally#14, 23.12.2026)
+
+- `strih_tally.py --vswitcher ws://127.0.0.1:8780/api/v1/ws` follows vswitcher's API v1; without it OBS
+  (`--obs`). One source, never both: the unit's command line decides, camera-box owns it.
+- `obs_connected` in `/state` and `/api/status` means the source in use; `source` says which.
+- In a fade the lit camera is the target (`program`), as with OBS. A camera fading out to a page stays red
+  until it is gone, because vswitcher still lists it alone.
+- Try it against vswitcher's simulator, http://10.77.9.195:8780 (`POST /api/v1/program`, `/preview`, `/take`).
+
 ## v11: the stored WiFi's fingerprint, SET-WIFI on a new password (issue 1595, owner 13.12.2026)
 
 The rig WiFi gets a new password and keeps its SSID. Before v11 a cambox sent `SET-WIFI` only on
