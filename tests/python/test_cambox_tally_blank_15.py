@@ -21,35 +21,41 @@ spec.loader.exec_module(ct)
 
 
 def _fill(slave):
-    """Write to the tty until it takes no more, as a light that never reads leaves it."""
+    """Write to the tty until it takes no more, as a light that never reads leaves it. The kernel moves the
+    bytes on in the background, which frees room again: full = not one byte taken for 0.3 s."""
     tty.setraw(slave)
     os.set_blocking(slave, False)
-    try:
-        while True:
-            os.write(slave, b"x" * 256)
-    except BlockingIOError:
-        pass
+    full_since = None
+    while full_since is None or time.monotonic() - full_since < 0.3:
+        try:
+            os.write(slave, b"x")
+            full_since = None
+        except BlockingIOError:
+            full_since = full_since or time.monotonic()
+            time.sleep(0.01)
 
 
-def _run_until(tmp_path, relay, dev, fw, done, seconds, extra=""):
+def _run_until(tmp_path, relay, dev, fw, done, seconds):
     drv = tmp_path / "drv.py"
     drv.write_text(
         "import sys, importlib.util\n"
         "spec = importlib.util.spec_from_file_location('ct', %r)\nct = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ct)\nct.VERSION_WAIT_S = 1.5\nct.VERSION_ASK_EVERY_S = 0.3\n"
-        "ct.POST_FLASH_QUIET_S = 0.2\nct.light_chip = lambda dev, sysfs='/sys': 'esp32s3'\n%s"
+        "ct.POST_FLASH_QUIET_S = 0.2\nct.light_chip = lambda dev, sysfs='/sys': 'esp32s3'\n"
         "sys.argv = ['ct', '--api-port', '0', '--machine-file', '', '--name', 'cam6-usb', '--host', '127.0.0.1',"
         " '--port', '%d', '--device', %r, '--id', '6', '--firmware-dir', %r]\nct.main()\n"
-        % (str(SCRIPT), extra, relay.getsockname()[1], dev, str(fw)))
-    p = subprocess.Popen([sys.executable, str(drv)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        % (str(SCRIPT), relay.getsockname()[1], dev, str(fw)))
+    log = tmp_path / "service.log"
+    with open(log, "w") as f:
+        p = subprocess.Popen([sys.executable, str(drv)], stdout=f, stderr=subprocess.STDOUT)
     try:
         end = time.time() + seconds
-        while time.time() < end and not done():
+        while time.time() < end and not done(log.read_text()):
             time.sleep(0.05)
     finally:
         p.kill()
-        out = p.communicate()[0]
-    return out
+        p.wait()
+    return log.read_text()
 
 
 def test_a_blank_light_that_never_reads_gets_its_recovery_flash(tmp_path):
@@ -59,7 +65,7 @@ def test_a_blank_light_that_never_reads_gets_its_recovery_flash(tmp_path):
     _fill(slave)
     try:
         out = _run_until(tmp_path, relay, os.ttyname(slave), fw,
-                         lambda: log.exists() and "write_flash" in log.read_text(), 10)
+                         lambda _: log.exists() and "write_flash" in log.read_text(), 10)
     finally:
         os.close(master)
         os.close(slave)
@@ -77,11 +83,11 @@ def test_a_light_that_answered_and_then_stops_reading_is_reopened(tmp_path):
     fw, log = _fw(tmp_path, "")
     (fw / "FIRMWARE_VERSION").write_text("18\n")
     master, slave = pty.openpty()
-    tty.setraw(slave)
-    os.write(master, b"VERSION 18 wifi=set id=6 src=usb ota=set board=esp32s3 letter=E\n")
     _fill(slave)
+    # after _fill: its setraw flushes the input, so an answer written before it was sometimes gone (CI, 23.12.2026)
+    os.write(master, b"VERSION 18 wifi=set id=6 src=usb ota=set board=esp32s3 letter=E\n")
     try:
-        out = _run_until(tmp_path, relay, os.ttyname(slave), fw, lambda: False, 1.2)
+        out = _run_until(tmp_path, relay, os.ttyname(slave), fw, lambda out: " lost: " in out, 10)
     finally:
         os.close(master)
         os.close(slave)
