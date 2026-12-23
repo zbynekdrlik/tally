@@ -217,6 +217,9 @@ The protocol and the power-cut safety: `tally/esp/README.md` "Firmware v3". The 
 - **The recovery flash takes the first CH340 (USB id 1a86) or Espressif (303a) tty** (`find_light`,
   ttyUSB* then ttyACM*): a cambox carries only the tally light on such a port. Another CH340 / ESP32
   serial device on a cambox would be flashed after 8 s of silence: give `--device` in the unit then.
+- **A blank board does not read its USB** (tally#15, cam2, 23.12.2026): the tty fills in ~7 s and `os.write`
+  gives EAGAIN. That is a silent light on its way to the recovery flash, never an unplugged one. Unsent bytes
+  are flushed before a close (`close_serial`), else the close waits 30 s.
 - **SET-WIFI / SET-OTA are followed by a fresh `VERSION?`** (`Keeper.reask`), and the firmware skips an
   unchanged SET-WIFI (no EEPROM write, no reconnect) and reports VERSION after it: a stored value is never
   re-sent on a stale `wifi=none`.
