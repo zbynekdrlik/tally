@@ -8,3 +8,4 @@
 - 23.12.2026 #14 PR #18 -> v0.1.10: strih-tally follows vswitcher with --vswitcher (tried on its simulator).
 - 23.12.2026 #15 PR #19 -> v0.1.11: strih-tally gives a new S3 light the first free letter; install camera-box#1654.
 - 23.12.2026 #15 PR #20 -> v0.1.12: a blank light is flashed on air too (owner); light G wiped and back by itself in 32 s on cam2.
+- 25.12.2026 #15 closed: v0.1.12 on cam2, cam3, cam5. #21: VERSION on dev is 1.0.0, out with the next ordinary release.
