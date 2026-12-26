@@ -10,3 +10,4 @@
 - 23.12.2026 #15 PR #20 -> v0.1.12: a blank light is flashed on air too (owner); light G wiped and back by itself in 32 s on cam2.
 - 25.12.2026 #15 closed: v0.1.12 on cam2, cam3, cam5. #21: VERSION on dev is 1.0.0, out with the next ordinary release.
 - 26.12.2026 #14 closed: vswitcher cuts on strih-snv, the lights follow cuts and fades. #21: the services report the release's number, v1.0.0.
+- 26.12.2026 #21 closed: v1.0.0 read back on strih-snv, cam2, cam3 and cam5 (both services), installed by camera-box#1696.
