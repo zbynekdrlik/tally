@@ -38,7 +38,11 @@ cp -r "$fw" "$stage/tally-firmware"
 # reproducible archives: fixed owner, mode, order and mtime
 tar_opts=(--sort=name --owner=0 --group=0 --numeric-owner '--mode=u+rw,go+r,go-w' --mtime=@0)
 tar "${tar_opts[@]}" -C "$stage" -czf "$out/tally-firmware-$ver.tar.gz" tally-firmware
-tar "${tar_opts[@]}" -C "$here" -czf "$out/tally-service-$ver.tar.gz" "${SERVICE_FILES[@]}"
+# the services report the number of their release (tally#21): rig_contract.RELEASE, "dev" in a checkout
+( cd "$here" && cp --parents "${SERVICE_FILES[@]}" "$stage" )
+sed -i "s/^RELEASE = \"dev\"/RELEASE = \"${ver#v}\"/" "$stage/scripts/rig_contract.py"
+grep -q "^RELEASE = \"${ver#v}\"" "$stage/scripts/rig_contract.py" || { echo "rig_contract.py took no RELEASE" >&2; exit 1; }
+tar "${tar_opts[@]}" -C "$stage" -czf "$out/tally-service-$ver.tar.gz" "${SERVICE_FILES[@]}"
 for f in "${IMAGES[@]}"; do cp "$fw/$f" "$out/$f"; done
 ( cd "$out" && sha256sum "tally-firmware-$ver.tar.gz" "tally-service-$ver.tar.gz" "${IMAGES[@]}" > SHA256SUMS )
 echo "tally $ver packaged in $out:"

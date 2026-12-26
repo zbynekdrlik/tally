@@ -102,8 +102,8 @@ optional argument separated by one space.
 - Logs: every state change (`pgm a->b pvw c->d (program=… preview=…)`), JOIN / LEAVE with the IP, OBS
   connect / disconnect, the gray fallback.
 - **`GET /api/status`** (issue 1579, dcontroller#202, airuleset `rules/av-rig-services.md`): the
-  rig-service contract on the same :9240. `app`, `version` (`sha256:<12 hex>` of the installed
-  strih_tally.py), `run_id`, `health` (bad = OBS gone, warn = a lamp problem), `problems`, pgm/pvw/scenes,
+  rig-service contract on the same :9240. `app`, `version` (the release's number, `rig_contract.RELEASE`,
+  written by `package-release.sh`; `dev` = a checkout, tally#21), `run_id`, `health` (bad = OBS gone, warn = a lamp problem), `problems`, pgm/pvw/scenes,
   and `links` = one `kind: tally`, `direction: down` link per connected lamp: `to` = `cam<n>` (the JOIN
   name's `-<n>` suffix = the DIP id), `detail` = `program · <scene>` / `preview · <scene>` / `off`,
   `warn` after 3 connects in 10 min (the issue 1578 drop pattern). Pure builder:

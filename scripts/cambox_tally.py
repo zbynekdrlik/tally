@@ -685,12 +685,6 @@ class Gate:
             self._cond.wait_for(lambda: self.want != self.done, seconds)
 
 
-def version():
-    """The deployed build: the first 12 hex of this file's sha256 (installed flat, no package version)."""
-    with open(__file__, "rb") as fh:
-        return "sha256:" + hashlib.sha256(fh.read()).hexdigest()[:12]
-
-
 def status_body(run_id, ver, on, cam_id, dev, keeper, relay_up):
     """The contract status of this cambox's tally (tally#5), without the v2 stamp. Pure. warn = a light is on
     USB but the relay is not connected (the light runs on its WiFi meanwhile)."""
@@ -719,7 +713,6 @@ def run(args, gate=None, snapshot=None):
     each pass (the API thread reads the last one)."""
     gate = gate or Gate("on")
     run_id = "%d-%d" % (os.getpid(), int(time.time()))
-    ver = version()
     relay = Relay(args.host, args.port, args.name)
     conf = read_conf(args.conf) if args.conf else {}
     keeper = Keeper(args.id, None, conf)
@@ -733,7 +726,7 @@ def run(args, gate=None, snapshot=None):
              ",".join(sorted(conf)) or "none", args.firmware_dir)
     def publish(on):
         if snapshot is not None:
-            snapshot(status_body(run_id, ver, on, args.id, dev if fd is not None else None, keeper,
+            snapshot(status_body(run_id, rig_contract.RELEASE, on, args.id, dev if fd is not None else None, keeper,
                                  relay.sock is not None))
 
     while True:

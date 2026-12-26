@@ -63,7 +63,6 @@ One log line per state change, tally JOIN/leave, OBS connect/disconnect, transit
 import argparse
 import asyncio
 import collections
-import hashlib
 import json
 import logging
 import os
@@ -266,12 +265,6 @@ def _item_kind(it):
 def _items(resp):
     return [{"name": it.get("sourceName"), "kind": _item_kind(it),
              "enabled": bool(it.get("sceneItemEnabled", True))} for it in resp.get("sceneItems", [])]
-
-
-def _version():
-    """The deployed build: the first 12 hex of this file's sha256 (installed flat, no package version)."""
-    with open(__file__, "rb") as fh:
-        return "sha256:" + hashlib.sha256(fh.read()).hexdigest()[:12]
 
 
 def clean_name(raw):
@@ -597,7 +590,7 @@ class Tally:
             lamps.append({"name": n, "ip": self._peer(c), "joins": self.join_times.get(n, []),
                           **{k: light[k] for k in ("letter", "src", "board", "fw", "rssi_dbm", "temp_c")
                              if k in light}})
-        return decision.status_json("strih-tally", _version(), self.run_id, self.obs_connected, pgm, pvw,
+        return decision.status_json("strih-tally", rig_contract.RELEASE, self.run_id, self.obs_connected, pgm, pvw,
                                     self.program, self.preview, lamps, time.monotonic(), wanted=self.wanted,
                                     drivers=self.drivers, source=self.source)
 
@@ -607,7 +600,7 @@ class Tally:
         if self.on:
             body = self.status_json()
         else:
-            body = {"app": "strih-tally", "version": _version(), "run_id": self.run_id, "health": "ok",
+            body = {"app": "strih-tally", "version": rig_contract.RELEASE, "run_id": self.run_id, "health": "ok",
                     "problems": [], "links": [], "source": self.source, "obs_connected": False,
                     "wanted": dict(sorted(self.wanted.items())), "set_number": decision.SET_NUMBER_HOW,
                     "drivers": dict(sorted(self.drivers.items()))}
