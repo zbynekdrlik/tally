@@ -27,6 +27,7 @@ import threading
 LOG = logging.getLogger("rig-contract")
 
 CONTRACT = 2
+RELEASE = "dev"  # the release's number, written by scripts/package-release.sh (tally#21)
 STATES = ("on", "off")
 DEFAULT_PORT = 9247
 MACHINE_FILE = "/etc/mediabox/machine.json"

@@ -56,8 +56,8 @@ def test_the_packed_services_report_the_number_of_the_release(tmp_path):
     with tarfile.open(tmp_path / "out" / f"tally-service-{VER}.tar.gz") as t:
         t.extractall(tmp_path / "svc", filter="data")
         assert {t.getmember(f"scripts/{n}.py").mode for n in ("strih_tally", "rig_contract")} == {0o644}
-    for module, call in (("cambox_tally", "version()"), ("strih_tally", "_version()")):
-        code = f"import sys; sys.path.insert(0, {str(tmp_path / 'svc/scripts')!r}); import {module}; print({module}.{call})"
+    for module in ("cambox_tally", "strih_tally"):
+        code = f"import sys; sys.path.insert(0, {str(tmp_path / 'svc/scripts')!r}); import {module}; print({module}.rig_contract.RELEASE)"
         r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=tmp_path)
         assert r.stdout.strip() == VER[1:], (module, r.stdout, r.stderr)
 
