@@ -421,7 +421,7 @@ def test_api_status_carries_one_tally_link_per_lamp_1579():
             await asyncio.sleep(0.1)
             body = await asyncio.to_thread(lambda: urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2).read())
             st = json.loads(body)
-            assert st["app"] == "strih-tally" and st["health"] == "ok" and st["version"].startswith("sha256:")
+            assert st["app"] == "strih-tally" and st["health"] == "ok" and st["version"] == "dev"  # tally#21: a checkout
             assert st["links"] == [{"id": "ESP-61B812-3", "to": "cam3", "kind": "tally", "direction": "down",
                                     "health": "ok", "problems": [], "detail": "program · Cam 3", "ip": "127.0.0.1",
                                     # issue 1587: a bare JOIN has no letter / board / fw / src

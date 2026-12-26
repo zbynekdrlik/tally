@@ -1,6 +1,7 @@
 """issue 3 (camera-box#1599): scripts/package-release.sh packs the release camera-box pins."""
 import hashlib
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -47,6 +48,18 @@ def test_the_release_carries_the_firmware_dir_the_images_the_service_and_their_s
     assert set(sums) == names - {"SHA256SUMS"}
     for name, digest in sums.items():
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == digest
+
+
+def test_the_packed_services_report_the_number_of_the_release(tmp_path):
+    """tally#21: the owner reads the version on pages, so the running service says it, not a hash."""
+    assert _run(_fw(tmp_path), tmp_path / "out").returncode == 0
+    with tarfile.open(tmp_path / "out" / f"tally-service-{VER}.tar.gz") as t:
+        t.extractall(tmp_path / "svc", filter="data")
+        assert {t.getmember(f"scripts/{n}.py").mode for n in ("strih_tally", "rig_contract")} == {0o644}
+    for module, call in (("cambox_tally", "version()"), ("strih_tally", "_version()")):
+        code = f"import sys; sys.path.insert(0, {str(tmp_path / 'svc/scripts')!r}); import {module}; print({module}.{call})"
+        r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=tmp_path)
+        assert r.stdout.strip() == VER[1:], (module, r.stdout, r.stderr)
 
 
 def test_packing_twice_gives_the_same_bytes(tmp_path):
